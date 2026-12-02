@@ -1,0 +1,17 @@
+# Python / Virtualenvs
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# SQLite databases & local env
+*.db
+*.db-wal
+*.db-shm
+.env
+
+# Logs & OS artifacts
+*.log
+.DS_Store
+Thumbs.db

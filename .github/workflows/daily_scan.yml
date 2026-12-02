@@ -1,0 +1,48 @@
+name: Daily Job Scan
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Runs daily at 03:30 UTC (09:00 IST)
+    - cron: "30 3 * * *"
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Restore cached SQLite DB (if present)
+        uses: actions/cache@v4
+        with:
+          path: jobs.db
+          key: job-hunter-db-${{ github.run_id }}
+          restore-keys: |
+            job-hunter-db-
+
+      - name: Run job aggregation pipeline
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python run_pipeline.py
+
+      - name: Upload jobs.db artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: jobs-db
+          path: jobs.db
+          retention-days: 14

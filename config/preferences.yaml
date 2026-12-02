@@ -1,0 +1,85 @@
+# Personal Job Aggregator & Application Tracker Preferences
+# Edit this file directly or via the "Preferences" modal in the web dashboard.
+
+# Case-insensitive substrings that MUST appear in the job title
+roles_include:
+  - "software engineer"
+  - "sde"
+  - "backend"
+  - "web developer"
+  - "full stack"
+  - "devops"
+  - "cloud"
+  - "devsecops"
+  - "site reliability"
+  - "platform engineer"
+  - "application security"
+
+# Case-insensitive exclusions in the job title (short tokens like iii/iv/vp use word boundaries)
+roles_exclude:
+  - "senior"
+  - "sr."
+  - "staff"
+  - "principal"
+  - "lead"
+  - "manager"
+  - "director"
+  - "architect"
+  - "vp"
+  - "head of"
+  - "iii"
+  - "iv"
+
+# Case-insensitive substrings matched against the job location
+locations:
+  - "bangalore"
+  - "bengaluru"
+  - "pune"
+  - "hyderabad"
+  - "mumbai"
+  - "gurgaon"
+  - "gurugram"
+  - "noida"
+  - "delhi"
+  - "remote"
+  - "india"
+
+# Skills checked against title + full description to compute match_score (0-100)
+skills_to_rank:
+  - "python"
+  - "docker"
+  - "linux"
+  - "sql"
+  - "rest"
+  - "api"
+  - "git"
+  - "ci/cd"
+  - "aws"
+  - "kubernetes"
+  - "security"
+  - "c++"
+  - "bash"
+  - "fastapi"
+  - "node"
+  - "react"
+
+# python-jobspy configuration for job boards (Indeed India, Naukri, optional LinkedIn)
+jobspy_settings:
+  enabled: true
+  results_wanted: 15
+  hours_old: 72
+  country_indeed: "India"
+  location: "India"
+  # Keep "linkedin" off by default to avoid HTTP 429 rate-limiting
+  sites:
+    - "indeed"
+    - "naukri"
+  search_terms:
+    - "software engineer"
+    - "backend developer"
+    - "devops engineer"
+
+# Optional alert thresholds for Discord / Telegram notifications
+notifications:
+  min_match_score: 40
+  max_jobs_per_alert: 10

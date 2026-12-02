@@ -1,0 +1,45 @@
+# Target companies grouped by ATS platform.
+#
+# HOW TO ADD A NEW COMPANY IN 10 SECONDS:
+# 1. Greenhouse: Open the company's boards.greenhouse.io/<slug> page and copy <slug>.
+#    Add:  - { name: "Company Name", slug: "<slug>" }
+# 2. Lever: Open jobs.lever.co/<slug> and copy <slug>.
+#    Add:  - { name: "Company Name", slug: "<slug>" }
+# 3. Ashby: Open jobs.ashbyhq.com/<slug> and copy <slug>.
+#    Add:  - { name: "Company Name", slug: "<slug>" }
+# 4. Workday: Open the Workday career site, check Network tab for /wday/cxs/<tenant>/<site>/jobs
+#    Add:  - { name: "Company Name", host: "<host>", tenant: "<tenant>", site: "<site>", search_text: "India" }
+
+greenhouse:
+  - name: "Stripe"
+    slug: "stripe"
+  - name: "Databricks"
+    slug: "databricks"
+  - name: "Rubrik"
+    slug: "rubrik"
+
+lever:
+  - name: "Zeta"
+    slug: "zeta"
+  - name: "Meesho"
+    slug: "meesho"
+  - name: "Paytm"
+    slug: "paytm"
+
+ashby:
+  - name: "Supabase"
+    slug: "supabase"
+  - name: "Render"
+    slug: "render"
+
+workday:
+  - name: "NVIDIA"
+    host: "nvidia.wd5.myworkdayjobs.com"
+    tenant: "nvidia"
+    site: "NVIDIAExternalCareerSite"
+    search_text: "India"
+  - name: "Adobe"
+    host: "adobe.wd5.myworkdayjobs.com"
+    tenant: "adobe"
+    site: "external_experienced"
+    search_text: "India"

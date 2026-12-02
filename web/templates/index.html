@@ -1,0 +1,489 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Job Hunter — Entry-Level Tech Tracker</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            slate: { 950: '#090d16' }
+          }
+        }
+      }
+    };
+  </script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen antialiased">
+  <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+
+    <!-- Header -->
+    <header class="flex flex-col md:flex-row md:items-center md:justify-between gap-4 pb-6 border-b border-slate-800">
+      <div>
+        <div class="flex items-center gap-3">
+          <span class="inline-flex items-center justify-center w-9 h-9 rounded-lg bg-indigo-500/20 border border-indigo-400/30 text-indigo-300 font-bold text-lg">JH</span>
+          <div>
+            <h1 class="text-xl font-semibold tracking-tight text-white">Job Hunter</h1>
+            <p class="text-xs text-slate-400">Personal Entry-Level Tech Aggregator &amp; Application Tracker</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-3">
+        <button id="open-prefs-btn"
+          class="px-3.5 py-2 text-sm font-medium rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition">
+          Preferences
+        </button>
+        <button id="run-scan-btn"
+          class="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 disabled:cursor-not-allowed text-white shadow-sm transition">
+          <svg id="scan-spinner" class="hidden animate-spin h-4 w-4 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path>
+          </svg>
+          <span id="scan-btn-text">Run Scan Now</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Latest Run Observability Banner -->
+    <section id="metrics-banner" class="mt-5 rounded-xl bg-slate-900/90 border border-slate-800 p-4">
+      <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+        <div class="flex items-center gap-3">
+          <span id="scan-status-dot" class="h-2.5 w-2.5 rounded-full bg-emerald-400"></span>
+          <div>
+            <div class="text-xs uppercase tracking-wider text-slate-400 font-medium">Pipeline Telemetry</div>
+            <div id="latest-run-label" class="text-sm text-slate-200 mt-0.5">Loading latest run metrics...</div>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+          <div class="px-3 py-2 rounded-lg bg-slate-950/70 border border-slate-800">
+            <div class="text-[11px] text-slate-400">Fetched</div>
+            <div id="metric-fetched" class="text-base font-semibold text-white">0</div>
+          </div>
+          <div class="px-3 py-2 rounded-lg bg-slate-950/70 border border-slate-800">
+            <div class="text-[11px] text-slate-400">New Found</div>
+            <div id="metric-new" class="text-base font-semibold text-emerald-400">0</div>
+          </div>
+          <div class="px-3 py-2 rounded-lg bg-slate-950/70 border border-slate-800">
+            <div class="text-[11px] text-slate-400">Failures</div>
+            <div id="metric-errors" class="text-base font-semibold text-rose-400">0</div>
+          </div>
+          <div class="px-3 py-2 rounded-lg bg-slate-950/70 border border-slate-800">
+            <div class="text-[11px] text-slate-400">Latency</div>
+            <div id="metric-duration" class="text-base font-semibold text-indigo-300">0s</div>
+          </div>
+        </div>
+      </div>
+
+      <div id="source-breakdown" class="mt-3 pt-3 border-t border-slate-800/80 flex flex-wrap gap-2 text-xs"></div>
+    </section>
+
+    <!-- Status Pills + Filter Bar -->
+    <section class="mt-5 rounded-xl bg-slate-900/70 border border-slate-800 p-4 space-y-4">
+      <div class="flex flex-wrap items-center gap-2" id="status-tabs">
+        <button data-status="all" class="status-tab px-3 py-1.5 rounded-lg text-xs font-medium border transition">All <span class="count-badge ml-1 opacity-75">0</span></button>
+        <button data-status="new" class="status-tab px-3 py-1.5 rounded-lg text-xs font-medium border transition">New <span class="count-badge ml-1 opacity-75">0</span></button>
+        <button data-status="saved" class="status-tab px-3 py-1.5 rounded-lg text-xs font-medium border transition">Saved <span class="count-badge ml-1 opacity-75">0</span></button>
+        <button data-status="applied" class="status-tab px-3 py-1.5 rounded-lg text-xs font-medium border transition">Applied <span class="count-badge ml-1 opacity-75">0</span></button>
+        <button data-status="ignored" class="status-tab px-3 py-1.5 rounded-lg text-xs font-medium border transition">Ignored <span class="count-badge ml-1 opacity-75">0</span></button>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-12 gap-3">
+        <div class="sm:col-span-5">
+          <label class="block text-[11px] uppercase tracking-wider text-slate-400 mb-1">Keyword Search</label>
+          <input id="filter-search" type="text" placeholder="Search title, company, location, or skill..."
+            class="w-full px-3 py-2 text-sm rounded-lg bg-slate-950 border border-slate-800 text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500" />
+        </div>
+        <div class="sm:col-span-3">
+          <label class="block text-[11px] uppercase tracking-wider text-slate-400 mb-1">Source</label>
+          <select id="filter-source"
+            class="w-full px-3 py-2 text-sm rounded-lg bg-slate-950 border border-slate-800 text-slate-100 focus:outline-none focus:border-indigo-500">
+            <option value="all">All Sources</option>
+          </select>
+        </div>
+        <div class="sm:col-span-4">
+          <label class="block text-[11px] uppercase tracking-wider text-slate-400 mb-1">
+            Minimum Match Score: <span id="min-score-val" class="text-indigo-300 font-semibold">0%</span>
+          </label>
+          <input id="filter-min-score" type="range" min="0" max="100" step="5" value="0"
+            class="w-full accent-indigo-500 mt-2 cursor-pointer" />
+        </div>
+      </div>
+    </section>
+
+    <!-- Results Header -->
+    <div class="mt-5 flex items-center justify-between text-xs text-slate-400">
+      <span id="results-count">Showing 0 jobs</span>
+      <span>Sorted by match score &darr;, first seen &darr;</span>
+    </div>
+
+    <!-- Job Cards List -->
+    <main id="jobs-container" class="mt-3 space-y-3"></main>
+
+    <!-- Toast Notification -->
+    <div id="toast" class="hidden fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-lg bg-slate-800 border border-slate-700 text-sm text-white shadow-xl"></div>
+  </div>
+
+  <!-- Preferences Modal -->
+  <div id="prefs-modal" class="hidden fixed inset-0 z-40 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-5xl max-h-[90vh] flex flex-col shadow-2xl">
+      <div class="flex items-center justify-between px-5 py-4 border-b border-slate-800">
+        <div>
+          <h2 class="text-base font-semibold text-white">Edit Pipeline Configuration</h2>
+          <p class="text-xs text-slate-400">Changes are validated as YAML and saved directly to <code>config/</code></p>
+        </div>
+        <button id="close-prefs-btn" class="text-slate-400 hover:text-white text-xl leading-none px-2">&times;</button>
+      </div>
+
+      <div id="prefs-error" class="hidden mx-5 mt-4 px-3 py-2 rounded-lg bg-rose-950/70 border border-rose-700 text-xs text-rose-200"></div>
+
+      <div class="p-5 overflow-y-auto grid grid-cols-1 lg:grid-cols-2 gap-4 flex-1">
+        <div class="flex flex-col">
+          <label class="text-xs font-medium text-slate-300 mb-1.5">config/preferences.yaml</label>
+          <textarea id="prefs-editor" spellcheck="false"
+            class="flex-1 min-h-[360px] w-full p-3 font-mono text-xs leading-relaxed rounded-lg bg-slate-950 border border-slate-800 text-slate-200 focus:outline-none focus:border-indigo-500"></textarea>
+        </div>
+        <div class="flex flex-col">
+          <label class="text-xs font-medium text-slate-300 mb-1.5">config/companies.yaml</label>
+          <textarea id="companies-editor" spellcheck="false"
+            class="flex-1 min-h-[360px] w-full p-3 font-mono text-xs leading-relaxed rounded-lg bg-slate-950 border border-slate-800 text-slate-200 focus:outline-none focus:border-indigo-500"></textarea>
+        </div>
+      </div>
+
+      <div class="flex items-center justify-end gap-3 px-5 py-4 border-t border-slate-800">
+        <button id="cancel-prefs-btn" class="px-4 py-2 text-sm rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300">Cancel</button>
+        <button id="save-prefs-btn" class="px-4 py-2 text-sm font-medium rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white">Save Changes</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const state = {
+      status: 'all',
+      source: 'all',
+      minScore: 0,
+      search: '',
+      pollTimer: null
+    };
+
+    const esc = (str) => String(str ?? '')
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('"', '&quot;')
+      .replaceAll("'", '&#39;');
+
+    function showToast(msg, isError = false) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.className = `fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-lg border text-sm shadow-xl ${
+        isError
+          ? 'bg-rose-950 border-rose-700 text-rose-100'
+          : 'bg-slate-800 border-slate-700 text-white'
+      }`;
+      el.classList.remove('hidden');
+      setTimeout(() => el.classList.add('hidden'), 3200);
+    }
+
+    function scoreBadgeClass(score) {
+      if (score >= 50) return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30';
+      if (score >= 25) return 'bg-amber-500/15 text-amber-300 border-amber-500/30';
+      return 'bg-slate-800 text-slate-300 border-slate-700';
+    }
+
+    function statusBadgeClass(status) {
+      switch (status) {
+        case 'saved': return 'bg-sky-500/15 text-sky-300 border-sky-500/30';
+        case 'applied': return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30';
+        case 'ignored': return 'bg-slate-800 text-slate-400 border-slate-700';
+        default: return 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30';
+      }
+    }
+
+    function renderStatusTabs(counts) {
+      document.querySelectorAll('.status-tab').forEach(btn => {
+        const key = btn.dataset.status;
+        const badge = btn.querySelector('.count-badge');
+        badge.textContent = counts[key] ?? 0;
+        const active = state.status === key;
+        btn.className = `status-tab px-3 py-1.5 rounded-lg text-xs font-medium border transition ${
+          active
+            ? 'bg-indigo-600 border-indigo-500 text-white'
+            : 'bg-slate-950 border-slate-800 text-slate-300 hover:bg-slate-800'
+        }`;
+      });
+    }
+
+    function renderSourceOptions(sources) {
+      const sel = document.getElementById('filter-source');
+      const current = state.source;
+      sel.innerHTML = '<option value="all">All Sources</option>';
+      sources.forEach(src => {
+        const opt = document.createElement('option');
+        opt.value = src;
+        opt.textContent = src;
+        sel.appendChild(opt);
+      });
+      sel.value = sources.includes(current) || current === 'all' ? current : 'all';
+    }
+
+    function formatDate(iso) {
+      if (!iso) return 'N/A';
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
+      return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+    }
+
+    function renderJobs(jobs) {
+      const container = document.getElementById('jobs-container');
+      document.getElementById('results-count').textContent =
+        `Showing ${jobs.length} job${jobs.length === 1 ? '' : 's'}`;
+
+      if (!jobs.length) {
+        container.innerHTML = `
+          <div class="rounded-xl bg-slate-900/50 border border-slate-800 p-10 text-center">
+            <p class="text-sm text-slate-300 font-medium">No matching jobs found.</p>
+            <p class="text-xs text-slate-500 mt-1">Try lowering the minimum match score, switching status filter, or clicking "Run Scan Now".</p>
+          </div>`;
+        return;
+      }
+
+      container.innerHTML = jobs.map(job => {
+        const skillsHtml = (job.matched_skills || []).map(skill =>
+          `<span class="px-2 py-0.5 rounded-md text-[11px] font-medium bg-indigo-500/10 text-indigo-300 border border-indigo-500/20">${esc(skill)}</span>`
+        ).join('');
+
+        const btnClass = (target) => job.status === target
+          ? 'bg-indigo-600 text-white border-indigo-500'
+          : 'bg-slate-950 hover:bg-slate-800 text-slate-300 border-slate-800';
+
+        return `
+          <article class="rounded-xl bg-slate-900/80 border border-slate-800 hover:border-slate-700 p-4 transition">
+            <div class="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4">
+              <div class="space-y-2 flex-1 min-w-0">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold border ${scoreBadgeClass(job.match_score)}">
+                    ${job.match_score}% match
+                  </span>
+                  <span class="px-2 py-0.5 rounded-full text-[11px] font-medium border ${statusBadgeClass(job.status)} uppercase tracking-wide">
+                    ${esc(job.status)}
+                  </span>
+                  <span class="px-2 py-0.5 rounded-md text-[11px] bg-slate-800 text-slate-300 border border-slate-700">
+                    ${esc(job.source)}
+                  </span>
+                  <span class="text-xs text-slate-400">Seen ${formatDate(job.first_seen_at)}${job.posted_at ? ` &bull; Posted ${formatDate(job.posted_at)}` : ''}</span>
+                </div>
+
+                <div>
+                  <h2 class="text-base font-semibold text-white leading-snug">${esc(job.title)}</h2>
+                  <p class="text-sm text-slate-300 mt-0.5">
+                    <span class="font-medium text-indigo-300">${esc(job.company)}</span>
+                    <span class="text-slate-500 mx-1.5">&bull;</span>
+                    <span class="text-slate-400">${esc(job.location)}</span>
+                  </p>
+                </div>
+
+                ${job.description_snippet ? `<p class="text-xs text-slate-400 leading-relaxed line-clamp-2">${esc(job.description_snippet)}</p>` : ''}
+
+                ${skillsHtml ? `<div class="flex flex-wrap gap-1.5 pt-1">${skillsHtml}</div>` : ''}
+              </div>
+
+              <div class="flex flex-wrap lg:flex-col items-stretch gap-2 shrink-0 lg:w-36">
+                <a href="${esc(job.apply_url)}" target="_blank" rel="noopener noreferrer"
+                  class="inline-flex items-center justify-center gap-1 px-3 py-2 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition">
+                  Apply <span>&nearr;</span>
+                </a>
+                <div class="grid grid-cols-3 lg:grid-cols-1 gap-1.5">
+                  <button onclick="setJobStatus('${esc(job.job_hash)}', 'applied')"
+                    class="px-2.5 py-1.5 rounded-lg text-xs font-medium border transition ${btnClass('applied')}">Applied</button>
+                  <button onclick="setJobStatus('${esc(job.job_hash)}', 'saved')"
+                    class="px-2.5 py-1.5 rounded-lg text-xs font-medium border transition ${btnClass('saved')}">Save</button>
+                  <button onclick="setJobStatus('${esc(job.job_hash)}', 'ignored')"
+                    class="px-2.5 py-1.5 rounded-lg text-xs font-medium border transition ${btnClass('ignored')}">Ignore</button>
+                </div>
+              </div>
+            </div>
+          </article>`;
+      }).join('');
+    }
+
+    async function loadJobs() {
+      const params = new URLSearchParams({
+        status: state.status,
+        source: state.source,
+        min_score: String(state.minScore),
+        search: state.search
+      });
+      const res = await fetch(`/api/jobs?${params.toString()}`);
+      if (!res.ok) throw new Error('Failed to load jobs');
+      const data = await res.json();
+      renderStatusTabs(data.counts || {});
+      renderSourceOptions(data.sources || []);
+      renderJobs(data.jobs || []);
+    }
+
+    async function setJobStatus(jobHash, newStatus) {
+      try {
+        const res = await fetch(`/api/jobs/${encodeURIComponent(jobHash)}/status`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status: newStatus })
+        });
+        if (!res.ok) throw new Error('Status update failed');
+        showToast(`Marked as ${newStatus}`);
+        await loadJobs();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    }
+
+    async function loadMetrics() {
+      const res = await fetch('/api/metrics');
+      if (!res.ok) return;
+      const data = await res.json();
+      const scan = data.scan || {};
+      const run = data.latest_run;
+
+      const btn = document.getElementById('run-scan-btn');
+      const spinner = document.getElementById('scan-spinner');
+      const btnText = document.getElementById('scan-btn-text');
+      const dot = document.getElementById('scan-status-dot');
+
+      if (scan.is_running) {
+        btn.disabled = true;
+        spinner.classList.remove('hidden');
+        btnText.textContent = 'Scanning...';
+        dot.className = 'h-2.5 w-2.5 rounded-full bg-amber-400 animate-pulse';
+        document.getElementById('latest-run-label').textContent =
+          `Scan running (started ${formatDate(scan.started_at)})...`;
+        if (!state.pollTimer) {
+          state.pollTimer = setInterval(async () => {
+            await loadMetrics();
+            await loadJobs();
+          }, 2500);
+        }
+      } else {
+        btn.disabled = false;
+        spinner.classList.add('hidden');
+        btnText.textContent = 'Run Scan Now';
+        dot.className = scan.last_error
+          ? 'h-2.5 w-2.5 rounded-full bg-rose-400'
+          : 'h-2.5 w-2.5 rounded-full bg-emerald-400';
+        if (state.pollTimer) {
+          clearInterval(state.pollTimer);
+          state.pollTimer = null;
+        }
+      }
+
+      if (run) {
+        if (!scan.is_running) {
+          document.getElementById('latest-run-label').textContent =
+            `Last run #${run.run_id} on ${new Date(run.started_at).toLocaleString()}`;
+        }
+        document.getElementById('metric-fetched').textContent = run.jobs_fetched;
+        document.getElementById('metric-new').textContent = run.new_jobs_saved;
+        document.getElementById('metric-errors').textContent = run.error_count;
+        document.getElementById('metric-duration').textContent = `${run.total_duration_seconds}s`;
+
+        const breakdown = document.getElementById('source-breakdown');
+        breakdown.innerHTML = (run.sources || []).map(s => {
+          const errBadge = s.error_count > 0
+            ? `<span class="text-rose-400 ml-1" title="${esc(s.error_summary)}">(${s.error_count} err)</span>`
+            : '';
+          return `
+            <span class="px-2.5 py-1 rounded-md bg-slate-950 border border-slate-800 text-slate-300">
+              <strong class="text-white">${esc(s.source)}</strong>:
+              ${s.jobs_fetched} fetched &rarr; ${s.jobs_matched} matched (${s.new_jobs_saved} new, ${s.duration_seconds}s)${errBadge}
+            </span>`;
+        }).join('');
+      } else if (!scan.is_running) {
+        document.getElementById('latest-run-label').textContent =
+          'No pipeline runs recorded yet. Click "Run Scan Now" to start.';
+      }
+    }
+
+    async function triggerScan() {
+      const res = await fetch('/api/scan', { method: 'POST' });
+      const data = await res.json();
+      showToast(data.message || 'Scan started');
+      await loadMetrics();
+    }
+
+    async function openPreferences() {
+      document.getElementById('prefs-error').classList.add('hidden');
+      const res = await fetch('/api/preferences');
+      const data = await res.json();
+      document.getElementById('prefs-editor').value = data.preferences_yaml || '';
+      document.getElementById('companies-editor').value = data.companies_yaml || '';
+      document.getElementById('prefs-modal').classList.remove('hidden');
+    }
+
+    function closePreferences() {
+      document.getElementById('prefs-modal').classList.add('hidden');
+    }
+
+    async function savePreferences() {
+      const errBox = document.getElementById('prefs-error');
+      errBox.classList.add('hidden');
+      const res = await fetch('/api/preferences', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          preferences_yaml: document.getElementById('prefs-editor').value,
+          companies_yaml: document.getElementById('companies-editor').value
+        })
+      });
+      if (!res.ok) {
+        const err = await res.json();
+        errBox.textContent = err.detail || 'Failed to save configuration';
+        errBox.classList.remove('hidden');
+        return;
+      }
+      closePreferences();
+      showToast('Preferences & companies saved!');
+    }
+
+    // Wire events
+    document.querySelectorAll('.status-tab').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.status = btn.dataset.status;
+        loadJobs();
+      });
+    });
+
+    document.getElementById('filter-source').addEventListener('change', (e) => {
+      state.source = e.target.value;
+      loadJobs();
+    });
+
+    document.getElementById('filter-min-score').addEventListener('input', (e) => {
+      state.minScore = Number(e.target.value);
+      document.getElementById('min-score-val').textContent = `${state.minScore}%`;
+      loadJobs();
+    });
+
+    let searchDebounce = null;
+    document.getElementById('filter-search').addEventListener('input', (e) => {
+      clearTimeout(searchDebounce);
+      searchDebounce = setTimeout(() => {
+        state.search = e.target.value;
+        loadJobs();
+      }, 200);
+    });
+
+    document.getElementById('run-scan-btn').addEventListener('click', triggerScan);
+    document.getElementById('open-prefs-btn').addEventListener('click', openPreferences);
+    document.getElementById('close-prefs-btn').addEventListener('click', closePreferences);
+    document.getElementById('cancel-prefs-btn').addEventListener('click', closePreferences);
+    document.getElementById('save-prefs-btn').addEventListener('click', savePreferences);
+
+    // Initial load
+    Promise.all([loadJobs(), loadMetrics()]).catch(err => showToast(err.message, true));
+  </script>
+</body>
+</html>
