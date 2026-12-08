@@ -16,6 +16,7 @@ from collectors.base import (
     clean_html_to_text,
     make_snippet,
 )
+from core.filter_ranker import is_location_eligible, is_title_eligible
 
 logger = logging.getLogger(__name__)
 
@@ -26,12 +27,21 @@ class WorkdayCollector(BaseCollector):
     source_name = "workday"
     PAGE_SIZE = 20
     MAX_PAGES = 3
-    MAX_DETAIL_FETCHES = 15
+    MAX_DETAIL_FETCHES = 30
 
     def collect(self, targets: list[dict[str, Any]], **kwargs: Any) -> CollectorResult:
         result = CollectorResult(source=self.source_name)
+        preferences: dict[str, Any] = kwargs.get("preferences") or {}
+        roles_include = [
+            str(r).strip().lower() for r in (preferences.get("roles_include") or []) if r
+        ]
+        roles_exclude = [
+            str(r).strip().lower() for r in (preferences.get("roles_exclude") or []) if r
+        ]
         locations_hint = [
-            str(loc).lower() for loc in kwargs.get("locations_hint", []) if loc
+            str(loc).strip().lower()
+            for loc in (preferences.get("locations") or kwargs.get("locations_hint") or [])
+            if loc
         ]
 
         for target in targets or []:
@@ -102,17 +112,18 @@ class WorkdayCollector(BaseCollector):
                 )
 
                 full_text = bullets
-                # Fetch detailed job description & resolved locations for relevant postings
+                # Fetch full description & resolved locations for title/location-eligible candidates
                 loc_lower = location.lower()
                 multi_location = "locations" in loc_lower
                 path_hint = ext_path.lower()
+                title_ok = is_title_eligible(title, roles_include, roles_exclude)
                 loc_relevant = (
                     not locations_hint
                     or multi_location
-                    or bool(search_text)
-                    or any(hint in loc_lower or hint in path_hint for hint in locations_hint)
+                    or is_location_eligible(location, locations_hint)
+                    or any(hint in path_hint for hint in locations_hint)
                 )
-                if loc_relevant and detail_fetches < self.MAX_DETAIL_FETCHES:
+                if title_ok and loc_relevant and detail_fetches < self.MAX_DETAIL_FETCHES:
                     detail_fetches += 1
                     detail_text, resolved_loc = self._fetch_detail(
                         base_url, tenant, site, ext_path, headers

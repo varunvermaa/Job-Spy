@@ -70,13 +70,16 @@ def run_pipeline(
             "workday",
             WorkdayCollector(),
             companies.get("workday") or [],
-            {"locations_hint": preferences.get("locations") or []},
+            {"preferences": preferences},
         ),
         (
             "jobspy",
             JobSpyCollector(),
             [],
-            {"settings": preferences.get("jobspy_settings") or {}},
+            {
+                "settings": preferences.get("jobspy_settings") or {},
+                "max_years_experience": int(preferences.get("max_years_experience", 2)),
+            },
         ),
     ]
 

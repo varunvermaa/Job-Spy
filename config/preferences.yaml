@@ -1,6 +1,9 @@
 # Personal Job Aggregator & Application Tracker Preferences
 # Edit this file directly or via the "Preferences" modal in the web dashboard.
 
+# Maximum minimum-required years of experience allowed (strictly entry-level / 0-2 yrs)
+max_years_experience: 2
+
 # Case-insensitive substrings that MUST appear in the job title
 roles_include:
   - "software engineer"
@@ -15,22 +18,49 @@ roles_include:
   - "platform engineer"
   - "application security"
 
-# Case-insensitive exclusions in the job title (short tokens like iii/iv/vp use word boundaries)
+# Case-insensitive exclusions in the job title (word-boundary aware)
 roles_exclude:
-  - "senior"
-  - "sr."
+  - "ii"
+  - "2"
+  - "iii"
+  - "3"
+  - "iv"
+  - "sde 2"
+  - "sde-2"
+  - "sde2"
+  - "sde ii"
+  - "sde 3"
+  - "sde-3"
+  - "l4"
+  - "l5"
+  - "l6"
+  - "smts"
+  - "lmts"
+  - "pmts"
+  - "mid-level"
+  - "mid level"
+  - "experienced"
+  - "specialist"
+  - "consultant"
+  - "manager"
+  - "lead"
   - "staff"
   - "principal"
-  - "lead"
-  - "manager"
-  - "director"
   - "architect"
+  - "director"
   - "vp"
+  - "avp"
+  - "head"
   - "head of"
-  - "iii"
-  - "iv"
+  - "senior"
+  - "sr"
+  - "sr."
+  - "5+"
+  - "4+"
+  - "3+"
 
 # Case-insensitive substrings matched against the job location
+# Note: "remote" is accepted only when paired with India, APAC, Global, or Anywhere
 locations:
   - "bangalore"
   - "bengaluru"
@@ -75,9 +105,12 @@ jobspy_settings:
     - "indeed"
     - "naukri"
   search_terms:
-    - "software engineer"
-    - "backend developer"
-    - "devops engineer"
+    - "Junior Software Engineer"
+    - "Associate Software Engineer"
+    - "Fresher Software Developer"
+    - "Entry Level DevOps Engineer"
+    - "Graduate Engineer Trainee IT"
+    - "Junior Full Stack Developer"
 
 # Optional alert thresholds for Discord / Telegram notifications
 notifications:
