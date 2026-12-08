@@ -1,13 +1,15 @@
 # Target companies grouped by ATS platform.
 #
 # HOW TO ADD A NEW COMPANY IN 10 SECONDS:
-# 1. Greenhouse: Open the company's boards.greenhouse.io/<slug> page and copy <slug>.
+# 1. Greenhouse: Open boards.greenhouse.io/<slug> and copy <slug>.
 #    Add:  - { name: "Company Name", slug: "<slug>" }
 # 2. Lever: Open jobs.lever.co/<slug> and copy <slug>.
 #    Add:  - { name: "Company Name", slug: "<slug>" }
 # 3. Ashby: Open jobs.ashbyhq.com/<slug> and copy <slug>.
 #    Add:  - { name: "Company Name", slug: "<slug>" }
-# 4. Workday: Open the Workday career site, check Network tab for /wday/cxs/<tenant>/<site>/jobs
+# 4. SmartRecruiters: Open jobs.smartrecruiters.com/<slug> and copy <slug>.
+#    Add:  - { name: "Company Name", slug: "<slug>" }
+# 5. Workday: Open the Workday career site, check Network tab for /wday/cxs/<tenant>/<site>/jobs
 #    Add:  - { name: "Company Name", host: "<host>", tenant: "<tenant>", site: "<site>", search_text: "India" }
 
 greenhouse:
@@ -19,6 +21,12 @@ greenhouse:
     slug: "rubrik"
   - name: "Cohere Health"
     slug: "coherehealth"
+  - name: "Razorpay"
+    slug: "razorpaysoftwareprivatelimited"
+  - name: "Groww"
+    slug: "groww"
+  - name: "InMobi"
+    slug: "inmobi"
 
 lever:
   - name: "Zeta"
@@ -27,12 +35,26 @@ lever:
     slug: "meesho"
   - name: "Paytm"
     slug: "paytm"
+  - name: "CRED"
+    slug: "cred"
 
 ashby:
   - name: "Supabase"
     slug: "supabase"
   - name: "Render"
     slug: "render"
+  - name: "Atlan"
+    slug: "atlan"
+  - name: "Sarvam AI"
+    slug: "sarvam"
+
+smartrecruiters:
+  - name: "Bosch"
+    slug: "BoschGroup"
+  - name: "Freshworks"
+    slug: "freshworks"
+  - name: "Swiggy"
+    slug: "Swiggy"
 
 workday:
   - name: "Airbus"

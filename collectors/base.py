@@ -84,6 +84,13 @@ def normalize_url(url: str) -> str:
     return urlunparse(normalized)
 
 
+def compute_canonical_key(company: str, title: str) -> str:
+    """Build normalized cross-source dedup key: lowercase(company)::lowercase(title)."""
+    norm_company = _WS_RE.sub(" ", (company or "").strip().lower())
+    norm_title = _WS_RE.sub(" ", (title or "").strip().lower())
+    return f"{norm_company}::{norm_title}"
+
+
 def compute_job_hash(
     apply_url: str,
     company: str,
@@ -118,6 +125,9 @@ class Job:
     full_description: str = ""
     matched_skills: list[str] = field(default_factory=list)
     match_score: int = 0
+    match_tier: str = "primary"
+    tier_reason: str = ""
+    canonical_key: str = ""
     status: str = "new"
     first_seen_at: str = field(default_factory=utc_now_iso)
     posted_at: str | None = None
@@ -131,6 +141,8 @@ class Job:
         self.apply_url = (self.apply_url or "").strip()
         if not self.description_snippet and self.full_description:
             self.description_snippet = make_snippet(self.full_description)
+        if not self.canonical_key:
+            self.canonical_key = compute_canonical_key(self.company, self.title)
         if not self.job_hash:
             self.job_hash = compute_job_hash(
                 self.apply_url, self.company, self.title, self.location

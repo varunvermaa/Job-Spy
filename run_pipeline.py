@@ -19,6 +19,7 @@ from collectors import (
     Job,
     JobSpyCollector,
     LeverCollector,
+    SmartRecruitersCollector,
     WorkdayCollector,
 )
 from collectors.base import utc_now_iso
@@ -61,16 +62,23 @@ def run_pipeline(
     preferences = load_preferences(preferences_path)
     companies = load_companies(companies_path)
     db = Database(db_path)
+    known_urls = db.get_known_urls()
 
     sources_plan = [
         ("greenhouse", GreenhouseCollector(), companies.get("greenhouse") or [], {}),
         ("lever", LeverCollector(), companies.get("lever") or [], {}),
         ("ashby", AshbyCollector(), companies.get("ashby") or [], {}),
         (
+            "smartrecruiters",
+            SmartRecruitersCollector(),
+            companies.get("smartrecruiters") or [],
+            {"preferences": preferences, "known_urls": known_urls},
+        ),
+        (
             "workday",
             WorkdayCollector(),
             companies.get("workday") or [],
-            {"preferences": preferences},
+            {"preferences": preferences, "known_urls": known_urls},
         ),
         (
             "jobspy",
@@ -136,7 +144,8 @@ def run_pipeline(
 
     notified = False
     try:
-        notified = notify_new_jobs(all_new_jobs, preferences)
+        primary_new = [j for j in all_new_jobs if j.match_tier == "primary"]
+        notified = notify_new_jobs(primary_new, preferences)
     except Exception as exc:
         logger.warning("Notifier error: %s", exc)
 

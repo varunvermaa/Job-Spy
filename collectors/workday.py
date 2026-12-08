@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import logging
+import time
 from typing import Any
 
 import requests
@@ -15,10 +17,20 @@ from collectors.base import (
     Job,
     clean_html_to_text,
     make_snippet,
+    normalize_url,
 )
-from core.filter_ranker import is_location_eligible, is_title_eligible
+from core.filter_ranker import (
+    has_broad_tech_stem,
+    is_location_eligible,
+    is_non_tech_role,
+    matches_exclude,
+    matches_roles_include,
+)
 
 logger = logging.getLogger(__name__)
+
+_EXEC_TOKENS = ("director", "vp", "avp", "principal", "architect", "head of", "head")
+_REQUEST_DELAY_SECONDS = 0.3
 
 
 class WorkdayCollector(BaseCollector):
@@ -26,62 +38,103 @@ class WorkdayCollector(BaseCollector):
 
     source_name = "workday"
     PAGE_SIZE = 20
-    MAX_PAGES = 3
-    MAX_DETAIL_FETCHES = 30
+    MAX_OFFSET = 100
+    MAX_DETAIL_FETCHES = 60
+    MAX_WORKERS = 6
 
     def collect(self, targets: list[dict[str, Any]], **kwargs: Any) -> CollectorResult:
         result = CollectorResult(source=self.source_name)
+        valid_targets = [
+            t for t in (targets or [])
+            if t.get("tenant") and t.get("site") and t.get("host")
+        ]
+        if not valid_targets:
+            return result
+
         preferences: dict[str, Any] = kwargs.get("preferences") or {}
         roles_include = [
             str(r).strip().lower() for r in (preferences.get("roles_include") or []) if r
-        ]
-        roles_exclude = [
-            str(r).strip().lower() for r in (preferences.get("roles_exclude") or []) if r
         ]
         locations_hint = [
             str(loc).strip().lower()
             for loc in (preferences.get("locations") or kwargs.get("locations_hint") or [])
             if loc
         ]
+        known_urls: set[str] = set(kwargs.get("known_urls") or ())
 
-        for target in targets or []:
-            tenant = str(target.get("tenant", "")).strip()
-            site = str(target.get("site", "")).strip()
-            host = str(target.get("host", "")).strip().rstrip("/")
-            company = str(target.get("name") or tenant).strip()
-            search_text = str(target.get("search_text", "")).strip()
+        total_skipped = 0
+        workers = min(self.MAX_WORKERS, len(valid_targets))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [
+                pool.submit(
+                    self._collect_company,
+                    target,
+                    roles_include,
+                    locations_hint,
+                    known_urls,
+                )
+                for target in valid_targets
+            ]
+            for fut in as_completed(futures):
+                jobs, errors, skipped = fut.result()
+                result.jobs.extend(jobs)
+                result.errors.extend(errors)
+                total_skipped += skipped
 
-            if not tenant or not site or not host:
-                continue
+        if total_skipped:
+            logger.info("workday: skipped %d already-seen jobs", total_skipped)
+        return result
 
-            if not host.startswith(("http://", "https://")):
-                base_url = f"https://{host}"
-            else:
-                base_url = host
+    def _collect_company(
+        self,
+        target: dict[str, Any],
+        roles_include: list[str],
+        locations_hint: list[str],
+        known_urls: set[str],
+    ) -> tuple[list[Job], list[str], int]:
+        tenant = str(target.get("tenant", "")).strip()
+        site = str(target.get("site", "")).strip()
+        host = str(target.get("host", "")).strip().rstrip("/")
+        company = str(target.get("name") or tenant).strip()
+        search_text = str(target.get("search_text", "")).strip()
 
-            jobs_url = f"{base_url}/wday/cxs/{tenant}/{site}/jobs"
-            headers = {
-                **DEFAULT_HEADERS,
-                "Content-Type": "application/json",
-                "Origin": base_url,
-                "Referer": f"{base_url}/{site}",
-            }
+        base_url = host if host.startswith(("http://", "https://")) else f"https://{host}"
+        jobs_url = f"{base_url}/wday/cxs/{tenant}/{site}/jobs"
+        headers = {
+            **DEFAULT_HEADERS,
+            "Content-Type": "application/json",
+            "Origin": base_url,
+            "Referer": f"{base_url}/{site}",
+        }
 
-            raw_postings: list[dict[str, Any]] = []
+        jobs: list[Job] = []
+        errors: list[str] = []
+        skipped_known = 0
+        raw_postings: list[dict[str, Any]] = []
+        made_request = False
+
+        with requests.Session() as session:
+            session.headers.update(headers)
             try:
-                for page in range(self.MAX_PAGES):
-                    payload = {
-                        "appliedFacets": {},
-                        "limit": self.PAGE_SIZE,
-                        "offset": page * self.PAGE_SIZE,
-                        "searchText": search_text,
-                    }
-                    resp = requests.post(
+                for offset in range(0, self.MAX_OFFSET + 1, self.PAGE_SIZE):
+                    if made_request:
+                        time.sleep(_REQUEST_DELAY_SECONDS)
+                    made_request = True
+                    resp = session.post(
                         jobs_url,
-                        json=payload,
-                        headers=headers,
+                        json={
+                            "appliedFacets": {},
+                            "limit": self.PAGE_SIZE,
+                            "offset": offset,
+                            "searchText": search_text,
+                        },
                         timeout=DEFAULT_TIMEOUT,
                     )
+                    if resp.status_code == 429:
+                        msg = f"workday/{tenant}/{site}: HTTP 429 rate limited"
+                        logger.warning("%s; stopping company scan", msg)
+                        errors.append(msg)
+                        return jobs, errors, skipped_known
                     resp.raise_for_status()
                     data = resp.json()
                     batch = data.get("jobPostings") or []
@@ -94,51 +147,79 @@ class WorkdayCollector(BaseCollector):
             except Exception as exc:
                 msg = f"workday/{tenant}/{site}: {exc}"
                 logger.warning("Failed to fetch %s", msg)
-                result.errors.append(msg)
-                continue
+                errors.append(msg)
+                return jobs, errors, skipped_known
 
-            detail_fetches = 0
+            candidates: list[tuple[bool, dict[str, Any]]] = []
             for item in raw_postings:
                 title = (item.get("title") or "").strip()
                 ext_path = (item.get("externalPath") or "").strip()
                 if not title or not ext_path:
                     continue
 
-                location = (item.get("locationsText") or "Unspecified").strip()
                 apply_url = f"{base_url}/en-US/{site}{ext_path}"
-                posted_at = item.get("postedOn")
-                bullets = " ".join(
-                    str(b) for b in (item.get("bulletFields") or []) if b
-                )
+                if known_urls and normalize_url(apply_url) in known_urls:
+                    skipped_known += 1
+                    continue
 
-                full_text = bullets
-                # Fetch full description & resolved locations for title/location-eligible candidates
+                location = (item.get("locationsText") or "Unspecified").strip()
                 loc_lower = location.lower()
                 multi_location = "locations" in loc_lower
                 path_hint = ext_path.lower()
-                title_ok = is_title_eligible(title, roles_include, roles_exclude)
                 loc_relevant = (
                     not locations_hint
                     or multi_location
                     or is_location_eligible(location, locations_hint)
                     or any(hint in path_hint for hint in locations_hint)
                 )
-                if title_ok and loc_relevant and detail_fetches < self.MAX_DETAIL_FETCHES:
+                if not loc_relevant:
+                    continue
+
+                title_lower = title.lower()
+                if is_non_tech_role(title_lower):
+                    continue
+                if any(matches_exclude(title_lower, tok) for tok in _EXEC_TOKENS):
+                    continue
+                if not has_broad_tech_stem(title_lower):
+                    continue
+
+                candidates.append((matches_roles_include(title_lower, roles_include), item))
+
+            candidates.sort(key=lambda c: c[0], reverse=True)
+
+            detail_fetches = 0
+            rate_limited = False
+            for _, item in candidates:
+                title = (item.get("title") or "").strip()
+                ext_path = (item.get("externalPath") or "").strip()
+                location = (item.get("locationsText") or "Unspecified").strip()
+                apply_url = f"{base_url}/en-US/{site}{ext_path}"
+                posted_at = item.get("postedOn")
+                bullets = " ".join(str(b) for b in (item.get("bulletFields") or []) if b)
+
+                full_text = bullets
+                if not rate_limited and detail_fetches < self.MAX_DETAIL_FETCHES:
                     detail_fetches += 1
-                    detail_text, resolved_loc = self._fetch_detail(
-                        base_url, tenant, site, ext_path, headers
+                    time.sleep(_REQUEST_DELAY_SECONDS)
+                    detail_text, resolved_loc, hit_429 = self._fetch_detail(
+                        session, base_url, tenant, site, ext_path
                     )
-                    if detail_text:
-                        full_text = detail_text
-                    if resolved_loc:
-                        location = resolved_loc
-                elif multi_location and ext_path.startswith("/job/"):
-                    # Fallback: extract city/country slug from /job/<Location-Slug>/...
+                    if hit_429:
+                        msg = f"workday/{tenant}/{site}: HTTP 429 rate limited on detail fetch"
+                        logger.warning("%s; skipping remaining details", msg)
+                        errors.append(msg)
+                        rate_limited = True
+                    else:
+                        if detail_text:
+                            full_text = detail_text
+                        if resolved_loc:
+                            location = resolved_loc
+                elif "locations" in location.lower() and ext_path.startswith("/job/"):
                     parts = ext_path.split("/")
                     if len(parts) >= 3 and parts[2]:
                         location = parts[2].replace("-", ", ")
 
-                result.jobs.append(
+                jobs.append(
                     Job(
                         title=title,
                         company=company,
@@ -151,22 +232,22 @@ class WorkdayCollector(BaseCollector):
                     )
                 )
 
-        return result
+        return jobs, errors, skipped_known
 
     def _fetch_detail(
         self,
+        session: requests.Session,
         base_url: str,
         tenant: str,
         site: str,
         external_path: str,
-        headers: dict[str, str],
-    ) -> tuple[str, str]:
+    ) -> tuple[str, str, bool]:
         """Best-effort fetch of a Workday posting's full description and locations."""
         detail_url = f"{base_url}/wday/cxs/{tenant}/{site}{external_path}"
         try:
-            resp = requests.get(
-                detail_url, headers=headers, timeout=DEFAULT_TIMEOUT
-            )
+            resp = session.get(detail_url, timeout=DEFAULT_TIMEOUT)
+            if resp.status_code == 429:
+                return "", "", True
             resp.raise_for_status()
             info = resp.json().get("jobPostingInfo") or {}
             desc = clean_html_to_text(info.get("jobDescription") or "")
@@ -178,7 +259,7 @@ class WorkdayCollector(BaseCollector):
                 extra_str = str(extra).strip()
                 if extra_str and extra_str not in locs:
                     locs.append(extra_str)
-            return desc, ", ".join(locs)
+            return desc, ", ".join(locs), False
         except Exception as exc:
             logger.debug("Workday detail fetch skipped (%s): %s", detail_url, exc)
-            return "", ""
+            return "", "", False

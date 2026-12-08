@@ -1,4 +1,4 @@
-"""SQLite persistence layer for jobs, deduplication, status updates, and run metrics."""
+"""SQLite persistence layer for jobs, 3-tier classification, cross-source dedup, and metrics."""
 
 from __future__ import annotations
 
@@ -9,10 +9,12 @@ from pathlib import Path
 import sqlite3
 from typing import Any, Iterator
 
-from collectors.base import Job
+from collectors.base import Job, compute_canonical_key, normalize_url
 
 DEFAULT_DB_PATH = Path(os.getenv("JOB_HUNTER_DB", "jobs.db"))
 VALID_STATUSES = {"new", "saved", "applied", "ignored"}
+VALID_TIERS = {"primary", "stretch", "near_miss"}
+ATS_SOURCES = {"greenhouse", "lever", "ashby", "workday", "smartrecruiters"}
 
 
 class Database:
@@ -34,7 +36,7 @@ class Database:
             conn.close()
 
     def init_db(self) -> None:
-        """Create tables and indexes if they do not exist."""
+        """Create tables/indexes and migrate existing jobs.db safely."""
         with self._connect() as conn:
             conn.execute("PRAGMA journal_mode=WAL;")
             conn.execute(
@@ -49,17 +51,49 @@ class Database:
                     description_snippet TEXT NOT NULL DEFAULT '',
                     matched_skills TEXT NOT NULL DEFAULT '[]',
                     match_score INTEGER NOT NULL DEFAULT 0,
+                    match_tier TEXT NOT NULL DEFAULT 'primary',
+                    tier_reason TEXT NOT NULL DEFAULT '',
+                    canonical_key TEXT NOT NULL DEFAULT '',
                     status TEXT NOT NULL DEFAULT 'new',
                     first_seen_at TEXT NOT NULL,
                     posted_at TEXT
                 );
                 """
             )
+
+            existing_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(jobs)").fetchall()
+            }
+            if "match_tier" not in existing_cols:
+                conn.execute(
+                    "ALTER TABLE jobs ADD COLUMN match_tier TEXT NOT NULL DEFAULT 'primary';"
+                )
+            if "tier_reason" not in existing_cols:
+                conn.execute(
+                    "ALTER TABLE jobs ADD COLUMN tier_reason TEXT NOT NULL DEFAULT '';"
+                )
+            if "canonical_key" not in existing_cols:
+                conn.execute(
+                    "ALTER TABLE jobs ADD COLUMN canonical_key TEXT NOT NULL DEFAULT '';"
+                )
+
+            # Backfill canonical_key for legacy rows if blank
+            legacy_rows = conn.execute(
+                "SELECT job_hash, company, title FROM jobs WHERE canonical_key = '' OR canonical_key IS NULL"
+            ).fetchall()
+            for r in legacy_rows:
+                ck = compute_canonical_key(r["company"], r["title"])
+                conn.execute(
+                    "UPDATE jobs SET canonical_key = ? WHERE job_hash = ?",
+                    (ck, r["job_hash"]),
+                )
+
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_source ON jobs(source);")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_tier ON jobs(match_tier);")
             conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);"
-            )
-            conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_jobs_source ON jobs(source);"
+                "CREATE INDEX IF NOT EXISTS idx_jobs_canonical ON jobs(canonical_key);"
             )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_jobs_score ON jobs(match_score DESC, first_seen_at DESC);"
@@ -85,10 +119,9 @@ class Database:
             )
 
     def upsert_jobs(self, jobs: list[Job]) -> tuple[int, list[Job]]:
-        """Insert new deduplicated jobs; preserve user status for existing ones.
+        """Insert new deduplicated jobs across URLs and canonical company::title keys.
 
-        Returns:
-            Tuple of (new_jobs_saved_count, list_of_newly_inserted_jobs).
+        Prefers direct ATS sources over aggregator boards while preserving user status.
         """
         if not jobs:
             return 0, []
@@ -97,10 +130,21 @@ class Database:
         with self._connect() as conn:
             for job in jobs:
                 skills_json = json.dumps(job.matched_skills)
+                canonical = job.canonical_key or compute_canonical_key(
+                    job.company, job.title
+                )
+                tier = job.match_tier if job.match_tier in VALID_TIERS else "primary"
+
                 existing = conn.execute(
-                    "SELECT 1 FROM jobs WHERE job_hash = ?",
+                    "SELECT job_hash, source, status, match_tier FROM jobs WHERE job_hash = ?",
                     (job.job_hash,),
                 ).fetchone()
+
+                if existing is None and canonical:
+                    existing = conn.execute(
+                        "SELECT job_hash, source, status, match_tier FROM jobs WHERE canonical_key = ? LIMIT 1",
+                        (canonical,),
+                    ).fetchone()
 
                 if existing is None:
                     conn.execute(
@@ -108,8 +152,9 @@ class Database:
                         INSERT INTO jobs (
                             job_hash, title, company, location, source,
                             apply_url, description_snippet, matched_skills,
-                            match_score, status, first_seen_at, posted_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            match_score, match_tier, tier_reason, canonical_key,
+                            status, first_seen_at, posted_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             job.job_hash,
@@ -121,6 +166,9 @@ class Database:
                             job.description_snippet,
                             skills_json,
                             int(job.match_score),
+                            tier,
+                            job.tier_reason,
+                            canonical,
                             job.status if job.status in VALID_STATUSES else "new",
                             job.first_seen_at,
                             job.posted_at,
@@ -128,28 +176,77 @@ class Database:
                     )
                     new_jobs.append(job)
                 else:
-                    # Update score/skills/snippet on re-scan without clobbering user status
-                    conn.execute(
-                        """
-                        UPDATE jobs
-                        SET matched_skills = ?,
-                            match_score = ?,
-                            description_snippet = CASE
-                                WHEN length(?) > length(description_snippet) THEN ?
-                                ELSE description_snippet
-                            END,
-                            posted_at = COALESCE(posted_at, ?)
-                        WHERE job_hash = ?
-                        """,
-                        (
-                            skills_json,
-                            int(job.match_score),
-                            job.description_snippet,
-                            job.description_snippet,
-                            job.posted_at,
-                            job.job_hash,
-                        ),
-                    )
+                    existing_is_ats = str(existing["source"]).lower() in ATS_SOURCES
+                    incoming_is_ats = job.source.lower() in ATS_SOURCES
+                    upgrade_source = incoming_is_ats and not existing_is_ats
+
+                    # Never demote a rescued/saved job back out of primary
+                    effective_tier = tier
+                    if existing["status"] in {"saved", "applied"} and existing["match_tier"] == "primary":
+                        effective_tier = "primary"
+
+                    if upgrade_source:
+                        conn.execute(
+                            """
+                            UPDATE jobs
+                            SET source = ?,
+                                apply_url = ?,
+                                location = ?,
+                                matched_skills = ?,
+                                match_score = ?,
+                                match_tier = ?,
+                                tier_reason = ?,
+                                canonical_key = ?,
+                                description_snippet = CASE
+                                    WHEN length(?) > length(description_snippet) THEN ?
+                                    ELSE description_snippet
+                                END,
+                                posted_at = COALESCE(posted_at, ?)
+                            WHERE job_hash = ?
+                            """,
+                            (
+                                job.source,
+                                job.apply_url,
+                                job.location,
+                                skills_json,
+                                int(job.match_score),
+                                effective_tier,
+                                job.tier_reason,
+                                canonical,
+                                job.description_snippet,
+                                job.description_snippet,
+                                job.posted_at,
+                                existing["job_hash"],
+                            ),
+                        )
+                    else:
+                        conn.execute(
+                            """
+                            UPDATE jobs
+                            SET matched_skills = ?,
+                                match_score = ?,
+                                match_tier = ?,
+                                tier_reason = ?,
+                                canonical_key = ?,
+                                description_snippet = CASE
+                                    WHEN length(?) > length(description_snippet) THEN ?
+                                    ELSE description_snippet
+                                END,
+                                posted_at = COALESCE(posted_at, ?)
+                            WHERE job_hash = ?
+                            """,
+                            (
+                                skills_json,
+                                int(job.match_score),
+                                effective_tier,
+                                job.tier_reason,
+                                canonical,
+                                job.description_snippet,
+                                job.description_snippet,
+                                job.posted_at,
+                                existing["job_hash"],
+                            ),
+                        )
 
         return len(new_jobs), new_jobs
 
@@ -159,11 +256,16 @@ class Database:
         source: str | None = None,
         min_score: int = 0,
         search: str | None = None,
+        tier: str | None = None,
         limit: int = 500,
     ) -> list[dict[str, Any]]:
         """Return filtered jobs ordered by match_score DESC, first_seen_at DESC."""
         clauses = ["match_score >= ?"]
         params: list[Any] = [int(min_score)]
+
+        if tier and tier != "all":
+            clauses.append("match_tier = ?")
+            params.append(tier)
 
         if status and status != "all":
             clauses.append("status = ?")
@@ -176,9 +278,9 @@ class Database:
         if search and search.strip():
             term = f"%{search.strip()}%"
             clauses.append(
-                "(title LIKE ? OR company LIKE ? OR location LIKE ? OR matched_skills LIKE ?)"
+                "(title LIKE ? OR company LIKE ? OR location LIKE ? OR matched_skills LIKE ? OR tier_reason LIKE ?)"
             )
-            params.extend([term, term, term, term])
+            params.extend([term, term, term, term, term])
 
         where_sql = " AND ".join(clauses)
         params.append(int(limit))
@@ -188,6 +290,7 @@ class Database:
                 f"""
                 SELECT job_hash, title, company, location, source, apply_url,
                        description_snippet, matched_skills, match_score,
+                       match_tier, tier_reason, canonical_key,
                        status, first_seen_at, posted_at
                 FROM jobs
                 WHERE {where_sql}
@@ -211,7 +314,9 @@ class Database:
         """Update the tracking status of a job by its hash."""
         clean_status = status.strip().lower()
         if clean_status not in VALID_STATUSES:
-            raise ValueError(f"Invalid status '{status}'. Expected one of {sorted(VALID_STATUSES)}")
+            raise ValueError(
+                f"Invalid status '{status}'. Expected one of {sorted(VALID_STATUSES)}"
+            )
 
         with self._connect() as conn:
             cur = conn.execute(
@@ -220,16 +325,54 @@ class Database:
             )
             return cur.rowcount > 0
 
-    def get_status_counts(self) -> dict[str, int]:
-        """Return count of jobs grouped by status plus total."""
+    def rescue_job(self, job_hash: str) -> bool:
+        """Move a near_miss job to status='saved' and promote it to primary tier."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT tier_reason FROM jobs WHERE job_hash = ?",
+                (job_hash,),
+            ).fetchone()
+            if row is None:
+                return False
+            reason = row["tier_reason"] or ""
+            promoted_reason = (
+                reason if reason.startswith("Rescued") else (f"Rescued ({reason})" if reason else "Rescued")
+            )
+            cur = conn.execute(
+                "UPDATE jobs SET status = 'saved', match_tier = 'primary', tier_reason = ? WHERE job_hash = ?",
+                (promoted_reason, job_hash),
+            )
+            return cur.rowcount > 0
+
+    def get_status_counts(self, tier: str | None = None) -> dict[str, int]:
+        """Return count of jobs grouped by status plus total (optionally scoped to a tier)."""
         counts = {s: 0 for s in VALID_STATUSES}
         with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT status, COUNT(*) AS cnt FROM jobs GROUP BY status"
-            ).fetchall()
+            if tier and tier != "all":
+                rows = conn.execute(
+                    "SELECT status, COUNT(*) AS cnt FROM jobs WHERE match_tier = ? GROUP BY status",
+                    (tier,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT status, COUNT(*) AS cnt FROM jobs GROUP BY status"
+                ).fetchall()
         for row in rows:
             if row["status"] in counts:
                 counts[row["status"]] = int(row["cnt"])
+        counts["all"] = sum(counts.values())
+        return counts
+
+    def get_tier_counts(self) -> dict[str, int]:
+        """Return count of jobs grouped by match_tier."""
+        counts = {t: 0 for t in VALID_TIERS}
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT match_tier, COUNT(*) AS cnt FROM jobs GROUP BY match_tier"
+            ).fetchall()
+        for row in rows:
+            if row["match_tier"] in counts:
+                counts[row["match_tier"]] = int(row["cnt"])
         counts["all"] = sum(counts.values())
         return counts
 
@@ -240,6 +383,16 @@ class Database:
                 "SELECT DISTINCT source FROM jobs ORDER BY source ASC"
             ).fetchall()
         return [str(r["source"]) for r in rows]
+
+    def get_known_urls(self) -> set[str]:
+        """Return normalized apply_url values already stored across all tiers/statuses."""
+        with self._connect() as conn:
+            rows = conn.execute("SELECT apply_url FROM jobs").fetchall()
+        return {
+            norm
+            for r in rows
+            if (norm := normalize_url(str(r["apply_url"] or "")))
+        }
 
     def record_run_metric(
         self,

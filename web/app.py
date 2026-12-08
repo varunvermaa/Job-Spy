@@ -83,6 +83,7 @@ def dashboard(request: Request) -> HTMLResponse:
 
 @app.get("/api/jobs")
 def list_jobs(
+    tier: str = "primary",
     status: str = "all",
     source: str = "all",
     min_score: int = 0,
@@ -91,6 +92,7 @@ def list_jobs(
 ) -> dict[str, Any]:
     db = _get_db()
     jobs = db.query_jobs(
+        tier=tier,
         status=status,
         source=source,
         min_score=min_score,
@@ -99,7 +101,8 @@ def list_jobs(
     )
     return {
         "jobs": jobs,
-        "counts": db.get_status_counts(),
+        "counts": db.get_status_counts(tier=tier),
+        "tier_counts": db.get_tier_counts(),
         "sources": db.get_distinct_sources(),
     }
 
@@ -122,6 +125,23 @@ def update_job_status(job_hash: str, body: StatusUpdateRequest) -> dict[str, Any
         "job_hash": job_hash,
         "status": clean_status,
         "counts": db.get_status_counts(),
+        "tier_counts": db.get_tier_counts(),
+    }
+
+
+@app.post("/api/jobs/{job_hash}/rescue")
+def rescue_job(job_hash: str) -> dict[str, Any]:
+    db = _get_db()
+    rescued = db.rescue_job(job_hash)
+    if not rescued:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return {
+        "ok": True,
+        "job_hash": job_hash,
+        "status": "saved",
+        "match_tier": "primary",
+        "counts": db.get_status_counts(),
+        "tier_counts": db.get_tier_counts(),
     }
 
 

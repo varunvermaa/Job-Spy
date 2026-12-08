@@ -23,13 +23,11 @@
 
     <!-- Header -->
     <header class="flex flex-col md:flex-row md:items-center md:justify-between gap-4 pb-6 border-b border-slate-800">
-      <div>
-        <div class="flex items-center gap-3">
-          <span class="inline-flex items-center justify-center w-9 h-9 rounded-lg bg-indigo-500/20 border border-indigo-400/30 text-indigo-300 font-bold text-lg">JH</span>
-          <div>
-            <h1 class="text-xl font-semibold tracking-tight text-white">Job Hunter</h1>
-            <p class="text-xs text-slate-400">Personal Entry-Level Tech Aggregator &amp; Application Tracker</p>
-          </div>
+      <div class="flex items-center gap-3">
+        <span class="inline-flex items-center justify-center w-9 h-9 rounded-lg bg-indigo-500/20 border border-indigo-400/30 text-indigo-300 font-bold text-lg">JH</span>
+        <div>
+          <h1 class="text-xl font-semibold tracking-tight text-white">Job Hunter</h1>
+          <p class="text-xs text-slate-400">3-Tier India Tech Aggregator &amp; Application Tracker</p>
         </div>
       </div>
 
@@ -66,7 +64,7 @@
             <div id="metric-fetched" class="text-base font-semibold text-white">0</div>
           </div>
           <div class="px-3 py-2 rounded-lg bg-slate-950/70 border border-slate-800">
-            <div class="text-[11px] text-slate-400">New Found</div>
+            <div class="text-[11px] text-slate-400">New Saved</div>
             <div id="metric-new" class="text-base font-semibold text-emerald-400">0</div>
           </div>
           <div class="px-3 py-2 rounded-lg bg-slate-950/70 border border-slate-800">
@@ -83,8 +81,25 @@
       <div id="source-breakdown" class="mt-3 pt-3 border-t border-slate-800/80 flex flex-wrap gap-2 text-xs"></div>
     </section>
 
+    <!-- Top-Level Tier Tabs -->
+    <nav class="mt-5 flex flex-wrap items-center gap-2 border-b border-slate-800 pb-3" id="tier-tabs">
+      <button data-tier="primary" class="tier-tab px-4 py-2 rounded-lg text-sm font-medium border transition">
+        Matched Jobs <span class="tier-badge ml-1.5 px-1.5 py-0.5 rounded-md text-xs bg-black/25">0</span>
+      </button>
+      <button data-tier="stretch" class="tier-tab px-4 py-2 rounded-lg text-sm font-medium border transition">
+        Stretch (2–4 yrs) <span class="tier-badge ml-1.5 px-1.5 py-0.5 rounded-md text-xs bg-black/25">0</span>
+      </button>
+      <button data-tier="near_miss" class="tier-tab px-4 py-2 rounded-lg text-sm font-medium border transition">
+        Near-Miss Rejected <span class="tier-badge ml-1.5 px-1.5 py-0.5 rounded-md text-xs bg-black/25">0</span>
+      </button>
+      <button id="tier-prefs-tab" type="button"
+        class="ml-auto px-3.5 py-2 rounded-lg text-sm font-medium bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 transition">
+        Preferences &amp; Companies
+      </button>
+    </nav>
+
     <!-- Status Pills + Filter Bar -->
-    <section class="mt-5 rounded-xl bg-slate-900/70 border border-slate-800 p-4 space-y-4">
+    <section class="mt-4 rounded-xl bg-slate-900/70 border border-slate-800 p-4 space-y-4">
       <div class="flex flex-wrap items-center gap-2" id="status-tabs">
         <button data-status="all" class="status-tab px-3 py-1.5 rounded-lg text-xs font-medium border transition">All <span class="count-badge ml-1 opacity-75">0</span></button>
         <button data-status="new" class="status-tab px-3 py-1.5 rounded-lg text-xs font-medium border transition">New <span class="count-badge ml-1 opacity-75">0</span></button>
@@ -95,8 +110,8 @@
 
       <div class="grid grid-cols-1 sm:grid-cols-12 gap-3">
         <div class="sm:col-span-5">
-          <label class="block text-[11px] uppercase tracking-wider text-slate-400 mb-1">Keyword Search</label>
-          <input id="filter-search" type="text" placeholder="Search title, company, location, or skill..."
+          <label class="block text-[11px] uppercase tracking-wider text-slate-400 mb-1">Keyword / Company Search</label>
+          <input id="filter-search" type="text" placeholder="Search title, company, location, skill, or reason..."
             class="w-full px-3 py-2 text-sm rounded-lg bg-slate-950 border border-slate-800 text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500" />
         </div>
         <div class="sm:col-span-3">
@@ -164,6 +179,7 @@
 
   <script>
     const state = {
+      tier: 'primary',
       status: 'all',
       source: 'all',
       minScore: 0,
@@ -205,6 +221,24 @@
       }
     }
 
+    function renderTierTabs(tierCounts) {
+      document.querySelectorAll('.tier-tab').forEach(btn => {
+        const key = btn.dataset.tier;
+        const badge = btn.querySelector('.tier-badge');
+        badge.textContent = tierCounts[key] ?? 0;
+        const active = state.tier === key;
+        let activeColors = 'bg-indigo-600 border-indigo-500 text-white';
+        if (key === 'stretch' && active) {
+          activeColors = 'bg-amber-600 border-amber-500 text-white';
+        } else if (key === 'near_miss' && active) {
+          activeColors = 'bg-rose-700 border-rose-600 text-white';
+        }
+        btn.className = `tier-tab px-4 py-2 rounded-lg text-sm font-medium border transition ${
+          active ? activeColors : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
+        }`;
+      });
+    }
+
     function renderStatusTabs(counts) {
       document.querySelectorAll('.status-tab').forEach(btn => {
         const key = btn.dataset.status;
@@ -239,6 +273,20 @@
       return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
     }
 
+    function renderTierReasonBadge(job) {
+      if (!job.tier_reason) return '';
+      if (job.match_tier === 'stretch') {
+        return `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-amber-500/15 text-amber-300 border border-amber-500/30">${esc(job.tier_reason)}</span>`;
+      }
+      if (job.match_tier === 'near_miss') {
+        return `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-rose-500/15 text-rose-300 border border-rose-500/30">${esc(job.tier_reason)}</span>`;
+      }
+      if (job.tier_reason.startsWith('Rescued')) {
+        return `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-sky-500/15 text-sky-300 border border-sky-500/30">${esc(job.tier_reason)}</span>`;
+      }
+      return '';
+    }
+
     function renderJobs(jobs) {
       const container = document.getElementById('jobs-container');
       document.getElementById('results-count').textContent =
@@ -247,8 +295,8 @@
       if (!jobs.length) {
         container.innerHTML = `
           <div class="rounded-xl bg-slate-900/50 border border-slate-800 p-10 text-center">
-            <p class="text-sm text-slate-300 font-medium">No matching jobs found.</p>
-            <p class="text-xs text-slate-500 mt-1">Try lowering the minimum match score, switching status filter, or clicking "Run Scan Now".</p>
+            <p class="text-sm text-slate-300 font-medium">No jobs in this view.</p>
+            <p class="text-xs text-slate-500 mt-1">Try switching tabs, adjusting filters, or clicking "Run Scan Now".</p>
           </div>`;
         return;
       }
@@ -261,6 +309,24 @@
         const btnClass = (target) => job.status === target
           ? 'bg-indigo-600 text-white border-indigo-500'
           : 'bg-slate-950 hover:bg-slate-800 text-slate-300 border-slate-800';
+
+        const actionsHtml = job.match_tier === 'near_miss'
+          ? `
+            <button onclick="rescueJob('${esc(job.job_hash)}')"
+              class="px-3 py-2 rounded-lg text-xs font-semibold bg-sky-600 hover:bg-sky-500 text-white transition">
+              Rescue to Saved
+            </button>
+            <button onclick="setJobStatus('${esc(job.job_hash)}', 'ignored')"
+              class="px-2.5 py-1.5 rounded-lg text-xs font-medium border transition ${btnClass('ignored')}">Ignore</button>`
+          : `
+            <div class="grid grid-cols-3 lg:grid-cols-1 gap-1.5">
+              <button onclick="setJobStatus('${esc(job.job_hash)}', 'applied')"
+                class="px-2.5 py-1.5 rounded-lg text-xs font-medium border transition ${btnClass('applied')}">Applied</button>
+              <button onclick="setJobStatus('${esc(job.job_hash)}', 'saved')"
+                class="px-2.5 py-1.5 rounded-lg text-xs font-medium border transition ${btnClass('saved')}">Save</button>
+              <button onclick="setJobStatus('${esc(job.job_hash)}', 'ignored')"
+                class="px-2.5 py-1.5 rounded-lg text-xs font-medium border transition ${btnClass('ignored')}">Ignore</button>
+            </div>`;
 
         return `
           <article class="rounded-xl bg-slate-900/80 border border-slate-800 hover:border-slate-700 p-4 transition">
@@ -276,6 +342,7 @@
                   <span class="px-2 py-0.5 rounded-md text-[11px] bg-slate-800 text-slate-300 border border-slate-700">
                     ${esc(job.source)}
                   </span>
+                  ${renderTierReasonBadge(job)}
                   <span class="text-xs text-slate-400">Seen ${formatDate(job.first_seen_at)}${job.posted_at ? ` &bull; Posted ${formatDate(job.posted_at)}` : ''}</span>
                 </div>
 
@@ -293,19 +360,12 @@
                 ${skillsHtml ? `<div class="flex flex-wrap gap-1.5 pt-1">${skillsHtml}</div>` : ''}
               </div>
 
-              <div class="flex flex-wrap lg:flex-col items-stretch gap-2 shrink-0 lg:w-36">
+              <div class="flex flex-wrap lg:flex-col items-stretch gap-2 shrink-0 lg:w-40">
                 <a href="${esc(job.apply_url)}" target="_blank" rel="noopener noreferrer"
                   class="inline-flex items-center justify-center gap-1 px-3 py-2 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition">
                   Apply <span>&nearr;</span>
                 </a>
-                <div class="grid grid-cols-3 lg:grid-cols-1 gap-1.5">
-                  <button onclick="setJobStatus('${esc(job.job_hash)}', 'applied')"
-                    class="px-2.5 py-1.5 rounded-lg text-xs font-medium border transition ${btnClass('applied')}">Applied</button>
-                  <button onclick="setJobStatus('${esc(job.job_hash)}', 'saved')"
-                    class="px-2.5 py-1.5 rounded-lg text-xs font-medium border transition ${btnClass('saved')}">Save</button>
-                  <button onclick="setJobStatus('${esc(job.job_hash)}', 'ignored')"
-                    class="px-2.5 py-1.5 rounded-lg text-xs font-medium border transition ${btnClass('ignored')}">Ignore</button>
-                </div>
+                ${actionsHtml}
               </div>
             </div>
           </article>`;
@@ -314,6 +374,7 @@
 
     async function loadJobs() {
       const params = new URLSearchParams({
+        tier: state.tier,
         status: state.status,
         source: state.source,
         min_score: String(state.minScore),
@@ -322,6 +383,7 @@
       const res = await fetch(`/api/jobs?${params.toString()}`);
       if (!res.ok) throw new Error('Failed to load jobs');
       const data = await res.json();
+      renderTierTabs(data.tier_counts || {});
       renderStatusTabs(data.counts || {});
       renderSourceOptions(data.sources || []);
       renderJobs(data.jobs || []);
@@ -336,6 +398,19 @@
         });
         if (!res.ok) throw new Error('Status update failed');
         showToast(`Marked as ${newStatus}`);
+        await loadJobs();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    }
+
+    async function rescueJob(jobHash) {
+      try {
+        const res = await fetch(`/api/jobs/${encodeURIComponent(jobHash)}/rescue`, {
+          method: 'POST'
+        });
+        if (!res.ok) throw new Error('Rescue failed');
+        showToast('Rescued to Saved in Matched Jobs!');
         await loadJobs();
       } catch (err) {
         showToast(err.message, true);
@@ -398,7 +473,7 @@
           return `
             <span class="px-2.5 py-1 rounded-md bg-slate-950 border border-slate-800 text-slate-300">
               <strong class="text-white">${esc(s.source)}</strong>:
-              ${s.jobs_fetched} fetched &rarr; ${s.jobs_matched} matched (${s.new_jobs_saved} new, ${s.duration_seconds}s)${errBadge}
+              ${s.jobs_fetched} fetched &rarr; ${s.jobs_matched} kept (${s.new_jobs_saved} new, ${s.duration_seconds}s)${errBadge}
             </span>`;
         }).join('');
       } else if (!scan.is_running) {
@@ -449,6 +524,14 @@
     }
 
     // Wire events
+    document.querySelectorAll('.tier-tab').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.tier = btn.dataset.tier;
+        state.status = 'all';
+        loadJobs();
+      });
+    });
+
     document.querySelectorAll('.status-tab').forEach(btn => {
       btn.addEventListener('click', () => {
         state.status = btn.dataset.status;
@@ -478,11 +561,11 @@
 
     document.getElementById('run-scan-btn').addEventListener('click', triggerScan);
     document.getElementById('open-prefs-btn').addEventListener('click', openPreferences);
+    document.getElementById('tier-prefs-tab').addEventListener('click', openPreferences);
     document.getElementById('close-prefs-btn').addEventListener('click', closePreferences);
     document.getElementById('cancel-prefs-btn').addEventListener('click', closePreferences);
     document.getElementById('save-prefs-btn').addEventListener('click', savePreferences);
 
-    // Initial load
     Promise.all([loadJobs(), loadMetrics()]).catch(err => showToast(err.message, true));
   </script>
 </body>

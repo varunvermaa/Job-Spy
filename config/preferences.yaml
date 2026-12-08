@@ -1,10 +1,10 @@
 # Personal Job Aggregator & Application Tracker Preferences
 # Edit this file directly or via the "Preferences" modal in the web dashboard.
 
-# Maximum minimum-required years of experience allowed (strictly entry-level / 0-2 yrs)
+# Maximum minimum-required years of experience allowed for primary (0-2 yrs)
 max_years_experience: 2
 
-# Case-insensitive substrings that MUST appear in the job title
+# Case-insensitive substrings/tokens that qualify a title for primary or stretch tiers
 roles_include:
   - "software engineer"
   - "sde"
@@ -17,47 +17,67 @@ roles_include:
   - "site reliability"
   - "platform engineer"
   - "application security"
+  - "systems engineer"
+  - "system engineer"
+  - "technology analyst"
+  - "software developer"
+  - "graduate engineer"
+  - "associate engineer"
+  - "cloud engineer"
+  - "member of technical staff"
+  - "mts"
+  - "security engineer"
+  - "security analyst"
+  - "cybersecurity"
+  - "sdet"
+  - "qa automation"
+  - "backend engineer"
+  - "frontend engineer"
+  - "engineer i"
+  - "trainee"
 
-# Case-insensitive exclusions in the job title (word-boundary aware)
-roles_exclude:
-  - "ii"
-  - "2"
-  - "iii"
-  - "3"
-  - "iv"
-  - "sde 2"
-  - "sde-2"
-  - "sde2"
-  - "sde ii"
-  - "sde 3"
-  - "sde-3"
-  - "l4"
-  - "l5"
-  - "l6"
-  - "smts"
-  - "lmts"
-  - "pmts"
-  - "mid-level"
-  - "mid level"
-  - "experienced"
-  - "specialist"
-  - "consultant"
-  - "manager"
-  - "lead"
+# Hard exclusions: roles matching these never enter primary or stretch
+# (executive / 7+ yr titles are dropped completely; non-executive tech roles may land in near_miss)
+hard_exclude:
   - "staff"
   - "principal"
   - "architect"
   - "director"
   - "vp"
   - "avp"
-  - "head"
   - "head of"
+  - "manager"
+  - "lead"
   - "senior"
   - "sr"
   - "sr."
+  - "senior consultant"
+  - "lead specialist"
+  - "iii"
+  - "iv"
+  - "l5"
+  - "l6"
+  - "smts"
+  - "lmts"
+  - "pmts"
   - "5+"
-  - "4+"
+  - "6+"
+  - "7+"
+  - "8+"
+
+# Stretch keywords: slightly above entry-level (Level II / Mid-level / 3-4 yrs)
+# Preserves "0-2" and "1-2" experience ranges without falsely matching level "2"
+stretch_keywords:
+  - "ii"
+  - "2"
+  - "sde 2"
+  - "sde-2"
+  - "sde2"
+  - "sde ii"
+  - "mid-level"
+  - "mid level"
   - "3+"
+  - "4+"
 
 # Case-insensitive substrings matched against the job location
 # Note: "remote" is accepted only when paired with India, APAC, Global, or Anywhere
@@ -93,7 +113,7 @@ skills_to_rank:
   - "node"
   - "react"
 
-# python-jobspy configuration for job boards (Indeed India, Naukri, optional LinkedIn)
+# python-jobspy configuration for job boards (Indeed India, Naukri, Google, Glassdoor, optional LinkedIn)
 jobspy_settings:
   enabled: true
   results_wanted: 15
@@ -104,6 +124,7 @@ jobspy_settings:
   sites:
     - "indeed"
     - "naukri"
+    - "glassdoor"
   search_terms:
     - "Junior Software Engineer"
     - "Associate Software Engineer"

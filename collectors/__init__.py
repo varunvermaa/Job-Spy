@@ -5,6 +5,7 @@ from collectors.base import BaseCollector, CollectorResult, Job
 from collectors.greenhouse import GreenhouseCollector
 from collectors.jobspy_collector import JobSpyCollector
 from collectors.lever import LeverCollector
+from collectors.smartrecruiters import SmartRecruitersCollector
 from collectors.workday import WorkdayCollector
 
 __all__ = [
@@ -15,5 +16,6 @@ __all__ = [
     "Job",
     "JobSpyCollector",
     "LeverCollector",
+    "SmartRecruitersCollector",
     "WorkdayCollector",
 ]

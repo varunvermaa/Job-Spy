@@ -70,7 +70,11 @@ class JobSpyCollector(BaseCollector):
             result.errors.append(msg)
             return result
 
-        sites = [str(s).strip().lower() for s in (settings.get("sites") or ["indeed", "naukri"]) if s]
+        sites = [
+            str(s).strip().lower()
+            for s in (settings.get("sites") or ["indeed", "naukri", "google", "glassdoor"])
+            if s
+        ]
         search_terms = [
             str(t).strip()
             for t in (settings.get("search_terms") or _DEFAULT_SEARCH_TERMS)
@@ -83,20 +87,29 @@ class JobSpyCollector(BaseCollector):
         max_years_experience = int(kwargs.get("max_years_experience", 2))
 
         for site in sites:
+            site_errors = 0
             for term in search_terms:
                 try:
-                    df = scrape_jobs(
-                        site_name=[site],
-                        search_term=term,
-                        location=location,
-                        results_wanted=results_wanted,
-                        hours_old=hours_old,
-                        country_indeed=country_indeed,
-                    )
+                    scrape_kwargs: dict[str, Any] = {
+                        "site_name": [site],
+                        "search_term": term,
+                        "location": location,
+                        "results_wanted": results_wanted,
+                        "hours_old": hours_old,
+                        "country_indeed": country_indeed,
+                    }
+                    if site == "google":
+                        scrape_kwargs["google_search_term"] = f"{term} jobs in {location}"
+                    df = scrape_jobs(**scrape_kwargs)
                 except Exception as exc:
+                    site_errors += 1
                     msg = f"jobspy/{site} ({term}): {exc}"
                     logger.warning("JobSpy scrape failed: %s", msg)
                     result.errors.append(msg)
+                    # Avoid hammering a site that is actively rate-limiting
+                    if site_errors >= 2:
+                        logger.warning("Skipping remaining terms for %s after repeated errors", site)
+                        break
                     continue
 
                 if df is None or df.empty:
