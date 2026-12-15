@@ -2,19 +2,23 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+from functools import lru_cache
 import logging
 from pathlib import Path
 import threading
-from typing import Any
+from typing import Annotated, Any, Literal
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 import yaml
 
 from collectors.base import utc_now_iso
+from core.company_quality import CompanyQuality
 from core.database import DEFAULT_DB_PATH, VALID_STATUSES, Database
+from core.resume_matcher import ResumeProfile, parse_resume
 from run_pipeline import (
     DEFAULT_COMPANIES_PATH,
     DEFAULT_PREFERENCES_PATH,
@@ -25,8 +29,16 @@ logger = logging.getLogger("job_hunter.web")
 
 WEB_DIR = Path(__file__).resolve().parent
 TEMPLATES = Jinja2Templates(directory=str(WEB_DIR / "templates"))
+MAX_RESUME_BYTES = 5 * 1024 * 1024
 
-app = FastAPI(title="Personal Job Aggregator & Tracker", version="1.0.0")
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    _get_db().refresh_company_quality(CompanyQuality.from_config())
+    yield
+
+
+app = FastAPI(title="Personal Job Aggregator & Tracker", version="1.0.0", lifespan=lifespan)
 
 _scan_lock = threading.Lock()
 _scan_state: dict[str, Any] = {
@@ -47,6 +59,11 @@ class PreferencesUpdateRequest(BaseModel):
     companies_yaml: str
 
 
+class ResumeSkillsRequest(BaseModel):
+    skills: list[Annotated[str, StringConstraints(max_length=80)]] = Field(max_length=512)
+
+
+@lru_cache(maxsize=1)
 def _get_db() -> Database:
     return Database(DEFAULT_DB_PATH)
 
@@ -89,6 +106,10 @@ def list_jobs(
     min_score: int = 0,
     search: str = "",
     limit: int = 500,
+    top_companies_only: bool = False,
+    sort: Literal["resume_score", "match_score", "newest"] | None = None,
+    exp_bucket: Literal["all", "0-1", "1-2", "2-4", "unspecified"] = "all",
+    location: str = "all",
 ) -> dict[str, Any]:
     db = _get_db()
     jobs = db.query_jobs(
@@ -98,13 +119,63 @@ def list_jobs(
         min_score=min_score,
         search=search,
         limit=limit,
+        top_companies_only=top_companies_only,
+        sort=sort,
+        exp_bucket=exp_bucket,
+        location=location,
     )
     return {
         "jobs": jobs,
-        "counts": db.get_status_counts(tier=tier),
-        "tier_counts": db.get_tier_counts(),
+        "counts": db.get_status_counts(tier=tier, top_companies_only=top_companies_only),
+        "tier_counts": db.get_tier_counts(top_companies_only),
         "sources": db.get_distinct_sources(),
+        "locations": db.get_available_locations(),
     }
+
+
+def _resume_response(profile: ResumeProfile) -> dict[str, Any]:
+    return {
+        "filename": profile.filename,
+        "uploaded_at": profile.uploaded_at,
+        "extracted_skills": profile.extracted_skills,
+        "role_tracks": profile.role_tracks,
+        "estimated_yoe": profile.estimated_yoe,
+    }
+
+
+@app.post("/api/resume/upload")
+def upload_resume(file: Annotated[UploadFile, File()]) -> dict[str, Any]:
+    data = file.file.read(MAX_RESUME_BYTES + 1)
+    if len(data) > MAX_RESUME_BYTES:
+        raise HTTPException(status_code=413, detail="Resume files must be 5 MB or smaller.")
+    filename = Path((file.filename or "").replace("\\", "/")).name
+    try:
+        profile = parse_resume(filename, data)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    jobs_scored, preview = _get_db().save_resume_profile(profile)
+    return {**_resume_response(profile), "jobs_scored": jobs_scored, "top_matches_preview": preview}
+
+
+@app.get("/api/resume")
+def get_resume() -> dict[str, Any] | None:
+    profile = _get_db().get_active_resume_profile()
+    return _resume_response(profile) if profile else None
+
+
+@app.patch("/api/resume/skills")
+def update_resume_skills(body: ResumeSkillsRequest) -> dict[str, Any]:
+    result = _get_db().update_resume_skills(body.skills)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Upload a resume before editing skills.")
+    profile, jobs_scored, preview = result
+    return {**_resume_response(profile), "jobs_scored": jobs_scored, "top_matches_preview": preview}
+
+
+@app.delete("/api/resume")
+def clear_resume() -> dict[str, bool]:
+    _get_db().clear_resume()
+    return {"cleared": True}
 
 
 @app.patch("/api/jobs/{job_hash}/status")
@@ -211,6 +282,13 @@ def save_preferences(body: PreferencesUpdateRequest) -> dict[str, Any]:
             status_code=400, detail=f"Invalid companies.yaml: {exc}"
         ) from exc
 
+    try:
+        quality = CompanyQuality(parsed_prefs, parsed_companies)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except (TypeError, AttributeError) as exc:
+        raise HTTPException(status_code=400, detail="Check the company names and company lists in the configuration.") from exc
     DEFAULT_PREFERENCES_PATH.write_text(body.preferences_yaml, encoding="utf-8")
     DEFAULT_COMPANIES_PATH.write_text(body.companies_yaml, encoding="utf-8")
+    _get_db().refresh_company_quality(quality)
     return {"saved": True, "message": "Configuration saved to disk."}

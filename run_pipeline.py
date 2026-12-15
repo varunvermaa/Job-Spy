@@ -23,6 +23,7 @@ from collectors import (
     WorkdayCollector,
 )
 from collectors.base import utc_now_iso
+from core.company_quality import CompanyQuality
 from core.database import DEFAULT_DB_PATH, Database
 from core.filter_ranker import filter_and_rank, load_preferences
 from core.notifier import notify_new_jobs
@@ -61,6 +62,7 @@ def run_pipeline(
 
     preferences = load_preferences(preferences_path)
     companies = load_companies(companies_path)
+    company_quality = CompanyQuality(preferences, companies)
     db = Database(db_path)
     known_urls = db.get_known_urls()
 
@@ -104,7 +106,7 @@ def run_pipeline(
             result = CollectorResult(source=source_name, errors=[str(exc)])
 
         matched = filter_and_rank(result.jobs, preferences)
-        new_count, new_jobs = db.upsert_jobs(matched)
+        new_count, new_jobs = db.upsert_jobs(matched, company_quality)
         duration = time.perf_counter() - src_start
         error_summary = "; ".join(result.errors[:5])
 
@@ -142,9 +144,15 @@ def run_pipeline(
             duration,
         )
 
+    company_counts, resume_jobs_scored = db.refresh_company_quality(company_quality, rescore=True)
+    logger.info("Company tiers: %s", company_counts)
+
     notified = False
     try:
-        primary_new = [j for j in all_new_jobs if j.match_tier == "primary"]
+        primary_new = [
+            job for job in all_new_jobs
+            if job.match_tier == "primary" and company_quality.classify(job.company, job.source) != "low_signal"
+        ]
         notified = notify_new_jobs(primary_new, preferences)
     except Exception as exc:
         logger.warning("Notifier error: %s", exc)
@@ -159,6 +167,8 @@ def run_pipeline(
         "new_jobs_saved": sum(s["new_jobs_saved"] for s in source_summaries),
         "error_count": sum(s["error_count"] for s in source_summaries),
         "notified": notified,
+        "company_counts": company_counts,
+        "resume_jobs_scored": resume_jobs_scored,
         "sources": source_summaries,
     }
     logger.info(

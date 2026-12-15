@@ -119,6 +119,7 @@ _BARE_YEARS_RE = re.compile(
     r"\b(\d{1,2})\s*(?:years?|yrs?\.?)\b",
     re.IGNORECASE,
 )
+_FRESHER_RE = re.compile(r"\b(?:freshers?|graduates?(?!\s+(?:degrees?|school|studies|students?)))\b", re.I)
 
 _DEGREE_CONTEXT_RE = re.compile(
     r"\b(?:degree|bachelor(?:'?s)?|master(?:'?s)?|b\.?tech|b\.?e\.?|b\.?s\.?|"
@@ -253,7 +254,7 @@ def _is_degree_clause(text: str, match_start: int, match_end: int) -> bool:
     return False
 
 
-def extract_experience_info(text: str) -> tuple[int | None, int | None, str | None]:
+def extract_experience_info(text: str, *, infer_entry: bool = False) -> tuple[int | None, int | None, str | None]:
     """Extract (max_min_years_required, associated_upper_years, senior_cue_hit) from text."""
     if not text:
         return None, None, None
@@ -309,7 +310,15 @@ def extract_experience_info(text: str) -> tuple[int | None, int | None, str | No
         if _EXPERIENCE_CONTEXT_RE.search(window):
             _record(years, None)
 
+    if infer_entry and highest_min is None and _FRESHER_RE.search(text):
+        return 0, 1, senior_cue
     return highest_min, highest_pair_upper, senior_cue
+
+
+def extract_experience_range(title: str, description: str) -> tuple[int | None, int | None]:
+    """Return numeric requirements or infer 0–1 years from fresher and graduate cues."""
+    minimum, maximum, _ = extract_experience_info(f"{title}\n{description}", infer_entry=True)
+    return minimum, maximum
 
 
 def exceeds_max_experience(text: str, max_years: int = 2) -> bool:
@@ -389,7 +398,8 @@ def _classify_with_cfg(job: Job, cfg: dict[str, Any]) -> Job:
         return job
 
     searchable_text = f"{job.title}\n{job.full_description or job.description_snippet}"
-    exp_min, exp_max, senior_cue = extract_experience_info(searchable_text)
+    exp_min, exp_max, senior_cue = extract_experience_info(searchable_text, infer_entry=True)
+    job.min_yoe, job.max_yoe = exp_min, exp_max
 
     # 2. Executive / deeply senior drops (7+ yrs, Director, VP, Principal, Architect, Head of)
     if (exp_min is not None and exp_min >= 7) or any(

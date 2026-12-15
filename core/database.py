@@ -3,18 +3,45 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from collections.abc import Iterable
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
 import sqlite3
 from typing import Any, Iterator
 
-from collectors.base import Job, compute_canonical_key, normalize_url
+from collectors.base import DateNormalizer, Job, LocationNormalizer, compute_canonical_key, normalize_url
+from core.company_quality import ATS_SOURCES, COMPANY_TIERS, CompanyQuality
+from core.filter_ranker import extract_experience_range
+from core.resume_matcher import ResumeMatch, ResumeProfile, infer_role_tracks, normalize_skills, score_jobs
 
 DEFAULT_DB_PATH = Path(os.getenv("JOB_HUNTER_DB", "jobs.db"))
 VALID_STATUSES = {"new", "saved", "applied", "ignored"}
 VALID_TIERS = {"primary", "stretch", "near_miss"}
-ATS_SOURCES = {"greenhouse", "lever", "ashby", "workday", "smartrecruiters"}
+JOB_SORTS = {
+    "resume_score": "resume_score DESC, match_score DESC, first_seen_at DESC, job_hash",
+    "match_score": "match_score DESC, first_seen_at DESC, job_hash",
+    "newest": "COALESCE(julianday(posted_at), julianday(first_seen_at)) DESC, first_seen_at DESC, job_hash",
+}
+EXPERIENCE_FILTERS = {
+    "0-1": ("min_yoe <= ?", (1,)),
+    "1-2": ("min_yoe <= ? AND (max_yoe IS NULL OR max_yoe >= ?)", (2, 1)),
+    "2-4": ("min_yoe BETWEEN ? AND ?", (2, 4)),
+    "unspecified": ("min_yoe IS NULL", ()),
+}
+
+
+def backfill_job_metadata(conn: sqlite3.Connection) -> None:
+    """Normalize stored job locations, experience requirements, and posted dates."""
+    rows = conn.execute("SELECT job_hash, title, location, full_description, description_snippet, posted_at, first_seen_at FROM jobs").fetchall()
+    for job_hash, title, location, full_text, snippet, posted_at, first_seen in rows:
+        minimum, maximum = extract_experience_range(title, full_text or snippet)
+        # Relative labels describe the date at collection time.
+        as_of = DateNormalizer.to_iso_date(first_seen)
+        posted_at = DateNormalizer.to_iso_date(posted_at, as_of=as_of) or None
+        conn.execute("UPDATE jobs SET min_yoe = ?, max_yoe = ?, location_city = ?, posted_at = ? WHERE job_hash = ?",
+                     (minimum, maximum, LocationNormalizer.extract_city(location), posted_at, job_hash))
 
 
 class Database:
@@ -39,6 +66,7 @@ class Database:
         """Create tables/indexes and migrate existing jobs.db safely."""
         with self._connect() as conn:
             conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS jobs (
@@ -65,18 +93,48 @@ class Database:
                 row["name"]
                 for row in conn.execute("PRAGMA table_info(jobs)").fetchall()
             }
-            if "match_tier" not in existing_cols:
-                conn.execute(
-                    "ALTER TABLE jobs ADD COLUMN match_tier TEXT NOT NULL DEFAULT 'primary';"
+            columns = {
+                "match_tier": "TEXT NOT NULL DEFAULT 'primary'",
+                "tier_reason": "TEXT NOT NULL DEFAULT ''",
+                "canonical_key": "TEXT NOT NULL DEFAULT ''",
+                "full_description": "TEXT NOT NULL DEFAULT ''",
+                "rule_matched_skills": "TEXT NOT NULL DEFAULT '[]'",
+                "matched_skills": "TEXT NOT NULL DEFAULT '[]'",
+                "missing_skills": "TEXT NOT NULL DEFAULT '[]'",
+                "resume_score": "REAL DEFAULT NULL",
+                "company_tier": "TEXT NOT NULL DEFAULT 'standard'",
+                "min_yoe": "INTEGER DEFAULT NULL",
+                "max_yoe": "INTEGER DEFAULT NULL",
+                "location_city": "TEXT NOT NULL DEFAULT ''",
+            }
+            for name, definition in columns.items():
+                if name not in existing_cols:
+                    conn.execute(f"ALTER TABLE jobs ADD COLUMN {name} {definition}")
+
+            if not {"min_yoe", "max_yoe", "location_city"} <= existing_cols:
+                backfill_job_metadata(conn)
+
+            if "rule_matched_skills" not in existing_cols and "matched_skills" in existing_cols:
+                conn.execute("""
+                    UPDATE jobs SET rule_matched_skills = COALESCE(matched_skills, '[]'),
+                                    matched_skills = '[]' WHERE resume_score IS NULL
+                """)
+
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS resume_profiles (
+                    id INTEGER PRIMARY KEY,
+                    filename TEXT NOT NULL,
+                    raw_text TEXT NOT NULL,
+                    extracted_skills TEXT NOT NULL,
+                    role_tracks TEXT NOT NULL,
+                    estimated_yoe REAL NOT NULL DEFAULT 0,
+                    uploaded_at TEXT NOT NULL,
+                    is_active INTEGER NOT NULL DEFAULT 1
                 )
-            if "tier_reason" not in existing_cols:
-                conn.execute(
-                    "ALTER TABLE jobs ADD COLUMN tier_reason TEXT NOT NULL DEFAULT '';"
-                )
-            if "canonical_key" not in existing_cols:
-                conn.execute(
-                    "ALTER TABLE jobs ADD COLUMN canonical_key TEXT NOT NULL DEFAULT '';"
-                )
+                """
+            )
+            conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_active_resume ON resume_profiles(is_active) WHERE is_active = 1")
 
             # Backfill canonical_key for legacy rows if blank
             legacy_rows = conn.execute(
@@ -92,6 +150,8 @@ class Database:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_source ON jobs(source);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_tier ON jobs(match_tier);")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_city ON jobs(location_city)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_experience ON jobs(min_yoe, max_yoe)")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_jobs_canonical ON jobs(canonical_key);"
             )
@@ -118,7 +178,9 @@ class Database:
                 "CREATE INDEX IF NOT EXISTS idx_metrics_run_id ON run_metrics(run_id);"
             )
 
-    def upsert_jobs(self, jobs: list[Job]) -> tuple[int, list[Job]]:
+    def upsert_jobs(
+        self, jobs: list[Job], company_quality: CompanyQuality | None = None
+    ) -> tuple[int, list[Job]]:
         """Insert new deduplicated jobs across URLs and canonical company::title keys.
 
         Prefers direct ATS sources over aggregator boards while preserving user status.
@@ -126,8 +188,10 @@ class Database:
         if not jobs:
             return 0, []
 
+        quality = company_quality or CompanyQuality.from_config()
         new_jobs: list[Job] = []
         with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             for job in jobs:
                 skills_json = json.dumps(job.matched_skills)
                 canonical = job.canonical_key or compute_canonical_key(
@@ -136,13 +200,13 @@ class Database:
                 tier = job.match_tier if job.match_tier in VALID_TIERS else "primary"
 
                 existing = conn.execute(
-                    "SELECT job_hash, source, status, match_tier FROM jobs WHERE job_hash = ?",
+                    "SELECT job_hash, company, source, status, match_tier FROM jobs WHERE job_hash = ?",
                     (job.job_hash,),
                 ).fetchone()
 
                 if existing is None and canonical:
                     existing = conn.execute(
-                        "SELECT job_hash, source, status, match_tier FROM jobs WHERE canonical_key = ? LIMIT 1",
+                        "SELECT job_hash, company, source, status, match_tier FROM jobs WHERE canonical_key = ? LIMIT 1",
                         (canonical,),
                     ).fetchone()
 
@@ -151,10 +215,10 @@ class Database:
                         """
                         INSERT INTO jobs (
                             job_hash, title, company, location, source,
-                            apply_url, description_snippet, matched_skills,
+                            apply_url, description_snippet, full_description, rule_matched_skills,
                             match_score, match_tier, tier_reason, canonical_key,
-                            status, first_seen_at, posted_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            status, first_seen_at, posted_at, company_tier, min_yoe, max_yoe, location_city
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             job.job_hash,
@@ -164,6 +228,7 @@ class Database:
                             job.source,
                             job.apply_url,
                             job.description_snippet,
+                            job.full_description,
                             skills_json,
                             int(job.match_score),
                             tier,
@@ -172,6 +237,8 @@ class Database:
                             job.status if job.status in VALID_STATUSES else "new",
                             job.first_seen_at,
                             job.posted_at,
+                            quality.classify(job.company, job.source),
+                            job.min_yoe, job.max_yoe, job.location_city,
                         ),
                     )
                     new_jobs.append(job)
@@ -185,68 +252,44 @@ class Database:
                     if existing["status"] in {"saved", "applied"} and existing["match_tier"] == "primary":
                         effective_tier = "primary"
 
-                    if upgrade_source:
-                        conn.execute(
-                            """
-                            UPDATE jobs
-                            SET source = ?,
-                                apply_url = ?,
-                                location = ?,
-                                matched_skills = ?,
-                                match_score = ?,
-                                match_tier = ?,
-                                tier_reason = ?,
-                                canonical_key = ?,
-                                description_snippet = CASE
-                                    WHEN length(?) > length(description_snippet) THEN ?
-                                    ELSE description_snippet
-                                END,
-                                posted_at = COALESCE(posted_at, ?)
-                            WHERE job_hash = ?
-                            """,
-                            (
-                                job.source,
-                                job.apply_url,
-                                job.location,
-                                skills_json,
-                                int(job.match_score),
-                                effective_tier,
-                                job.tier_reason,
-                                canonical,
-                                job.description_snippet,
-                                job.description_snippet,
-                                job.posted_at,
-                                existing["job_hash"],
-                            ),
-                        )
-                    else:
-                        conn.execute(
-                            """
-                            UPDATE jobs
-                            SET matched_skills = ?,
-                                match_score = ?,
-                                match_tier = ?,
-                                tier_reason = ?,
-                                canonical_key = ?,
-                                description_snippet = CASE
-                                    WHEN length(?) > length(description_snippet) THEN ?
-                                    ELSE description_snippet
-                                END,
-                                posted_at = COALESCE(posted_at, ?)
-                            WHERE job_hash = ?
-                            """,
-                            (
-                                skills_json,
-                                int(job.match_score),
-                                effective_tier,
-                                job.tier_reason,
-                                canonical,
-                                job.description_snippet,
-                                job.description_snippet,
-                                job.posted_at,
-                                existing["job_hash"],
-                            ),
-                        )
+                    source = job.source if upgrade_source else existing["source"]
+                    conn.execute(
+                        """
+                        UPDATE jobs
+                        SET source = :source,
+                            apply_url = CASE WHEN :upgrade_source THEN :apply_url ELSE apply_url END,
+                            location = CASE WHEN :upgrade_source THEN :location ELSE location END,
+                            location_city = CASE WHEN :upgrade_source THEN :city ELSE location_city END,
+                            min_yoe = COALESCE(:min_yoe, min_yoe),
+                            max_yoe = CASE WHEN :min_yoe IS NULL THEN max_yoe ELSE :max_yoe END,
+                            rule_matched_skills = :skills,
+                            match_score = :score,
+                            match_tier = :tier,
+                            tier_reason = :reason,
+                            canonical_key = :canonical,
+                            company_tier = :company_tier,
+                            description_snippet = CASE
+                                WHEN length(:snippet) > length(description_snippet) THEN :snippet
+                                ELSE description_snippet
+                            END,
+                            full_description = CASE
+                                WHEN length(:description) > length(full_description) THEN :description
+                                ELSE full_description
+                            END,
+                            posted_at = COALESCE(NULLIF(posted_at, ''), :posted_at)
+                        WHERE job_hash = :job_hash
+                        """,
+                        {
+                            "source": source, "upgrade_source": upgrade_source,
+                            "apply_url": job.apply_url, "location": job.location,
+                            "city": job.location_city, "min_yoe": job.min_yoe, "max_yoe": job.max_yoe,
+                            "skills": skills_json, "score": int(job.match_score),
+                            "tier": effective_tier, "reason": job.tier_reason, "canonical": canonical,
+                            "company_tier": quality.classify(existing["company"], source),
+                            "snippet": job.description_snippet, "description": job.full_description,
+                            "posted_at": job.posted_at, "job_hash": existing["job_hash"],
+                        },
+                    )
 
         return len(new_jobs), new_jobs
 
@@ -258,14 +301,23 @@ class Database:
         search: str | None = None,
         tier: str | None = None,
         limit: int = 500,
+        top_companies_only: bool = False,
+        sort: str | None = None,
+        exp_bucket: str = "all",
+        location: str = "all",
     ) -> list[dict[str, Any]]:
-        """Return filtered jobs ordered by match_score DESC, first_seen_at DESC."""
+        """Return filtered jobs, defaulting to resume fit when a profile is active."""
         clauses = ["match_score >= ?"]
         params: list[Any] = [int(min_score)]
 
         if tier and tier != "all":
             clauses.append("match_tier = ?")
             params.append(tier)
+
+        if top_companies_only:
+            clauses.append("company_tier = 'verified_top'")
+        elif tier == "primary" and status not in {"saved", "applied"}:
+            clauses.append("company_tier != 'low_signal'")
 
         if status and status != "all":
             clauses.append("status = ?")
@@ -275,26 +327,40 @@ class Database:
             clauses.append("source = ?")
             params.append(source)
 
+        if exp_bucket != "all":
+            clause, limits = EXPERIENCE_FILTERS[exp_bucket]
+            clauses.append(f"({clause})")
+            params.extend(limits)
+        if location != "all":
+            clauses.append("location_city = ?")
+            params.append(location)
+
         if search and search.strip():
             term = f"%{search.strip()}%"
             clauses.append(
-                "(title LIKE ? OR company LIKE ? OR location LIKE ? OR matched_skills LIKE ? OR tier_reason LIKE ?)"
+                "(title LIKE ? OR company LIKE ? OR location LIKE ? OR matched_skills LIKE ? "
+                "OR rule_matched_skills LIKE ? OR missing_skills LIKE ? OR tier_reason LIKE ?)"
             )
-            params.extend([term, term, term, term, term])
+            params.extend([term] * 7)
 
         where_sql = " AND ".join(clauses)
         params.append(int(limit))
 
         with self._connect() as conn:
+            conn.execute("BEGIN")
+            if sort is None:
+                active = conn.execute("SELECT 1 FROM resume_profiles WHERE is_active = 1").fetchone()
+                sort = "resume_score" if active else "match_score"
             rows = conn.execute(
                 f"""
                 SELECT job_hash, title, company, location, source, apply_url,
-                       description_snippet, matched_skills, match_score,
+                       description_snippet, matched_skills, missing_skills, rule_matched_skills,
+                       match_score, resume_score, company_tier,
                        match_tier, tier_reason, canonical_key,
-                       status, first_seen_at, posted_at
+                       status, first_seen_at, posted_at, location_city, min_yoe, max_yoe
                 FROM jobs
                 WHERE {where_sql}
-                ORDER BY match_score DESC, first_seen_at DESC
+                ORDER BY {JOB_SORTS[sort]}
                 LIMIT ?
                 """,
                 params,
@@ -303,12 +369,124 @@ class Database:
         results: list[dict[str, Any]] = []
         for row in rows:
             item = dict(row)
-            try:
-                item["matched_skills"] = json.loads(item["matched_skills"] or "[]")
-            except json.JSONDecodeError:
-                item["matched_skills"] = []
+            for column in ("matched_skills", "missing_skills", "rule_matched_skills"):
+                try:
+                    item[column] = json.loads(item[column] or "[]")
+                except json.JSONDecodeError:
+                    item[column] = []
             results.append(item)
         return results
+
+    def get_available_locations(self) -> list[str]:
+        """List normalized locations present in the database in display order."""
+        with self._connect() as conn:
+            return [row[0] for row in conn.execute(
+                "SELECT DISTINCT location_city FROM jobs WHERE location_city != '' ORDER BY location_city"
+            )]
+
+    @staticmethod
+    def _active_profile(conn: sqlite3.Connection) -> ResumeProfile | None:
+        row = conn.execute("SELECT * FROM resume_profiles WHERE is_active = 1").fetchone()
+        if row is None:
+            return None
+        return ResumeProfile(
+            filename=row["filename"], raw_text=row["raw_text"],
+            extracted_skills=json.loads(row["extracted_skills"]),
+            role_tracks=json.loads(row["role_tracks"]), estimated_yoe=row["estimated_yoe"],
+            uploaded_at=row["uploaded_at"],
+        )
+
+    def get_active_resume_profile(self) -> ResumeProfile | None:
+        with self._connect() as conn:
+            return self._active_profile(conn)
+
+    def save_resume_profile(self, profile: ResumeProfile) -> tuple[int, list[dict[str, Any]]]:
+        """Activate a new resume and publish its scores in one transaction."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("UPDATE resume_profiles SET is_active = 0 WHERE is_active = 1")
+            conn.execute(
+                """
+                INSERT INTO resume_profiles (filename, raw_text, extracted_skills, role_tracks, estimated_yoe, uploaded_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (profile.filename, profile.raw_text, json.dumps(profile.extracted_skills),
+                 json.dumps(profile.role_tracks), profile.estimated_yoe, profile.uploaded_at),
+            )
+            count = self._rescore_jobs(conn, profile)
+            return count, self._top_matches_preview(conn)
+
+    def update_resume_skills(
+        self, skills: list[str]
+    ) -> tuple[ResumeProfile, int, list[dict[str, Any]]] | None:
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            profile = self._active_profile(conn)
+            if profile is None:
+                return None
+            skills = normalize_skills(skills)
+            tracks = infer_role_tracks(profile.raw_text, skills)
+            profile = replace(profile, extracted_skills=skills, role_tracks=tracks)
+            conn.execute(
+                "UPDATE resume_profiles SET extracted_skills = ?, role_tracks = ? WHERE is_active = 1",
+                (json.dumps(skills), json.dumps(tracks)),
+            )
+            count = self._rescore_jobs(conn, profile)
+            return profile, count, self._top_matches_preview(conn)
+
+    def clear_resume(self) -> None:
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("DELETE FROM resume_profiles")
+            conn.execute("UPDATE jobs SET resume_score = NULL, matched_skills = '[]', missing_skills = '[]'")
+
+    @staticmethod
+    def _write_resume_scores(conn: sqlite3.Connection, updates: Iterable[ResumeMatch]) -> None:
+        conn.executemany(
+            "UPDATE jobs SET resume_score = ?, matched_skills = ?, missing_skills = ? WHERE job_hash = ?",
+            ((match.resume_score, json.dumps(match.matched_skills), json.dumps(match.missing_skills), match.job_hash)
+             for match in updates),
+        )
+
+    def bulk_update_resume_scores(self, updates: Iterable[ResumeMatch]) -> None:
+        with self._connect() as conn:
+            self._write_resume_scores(conn, updates)
+
+    def _rescore_jobs(self, conn: sqlite3.Connection, profile: ResumeProfile | None) -> int:
+        if profile is None:
+            return 0
+        jobs = conn.execute("SELECT job_hash, title, full_description, description_snippet, company_tier FROM jobs")
+        matches = score_jobs(profile, (dict(job) for job in jobs))
+        self._write_resume_scores(conn, matches)
+        return len(matches)
+
+    @staticmethod
+    def _top_matches_preview(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+        rows = conn.execute(
+            f"""
+            SELECT job_hash, title, company, resume_score
+            FROM jobs WHERE match_tier = 'primary' AND company_tier != 'low_signal'
+            ORDER BY {JOB_SORTS['resume_score']} LIMIT 5
+            """
+        )
+        return [dict(row) for row in rows]
+
+    def refresh_company_quality(
+        self, quality: CompanyQuality, *, rescore: bool = False
+    ) -> tuple[dict[str, int], int]:
+        """Backfill company tiers and refresh active scores when the corpus changes."""
+        counts = dict.fromkeys(COMPANY_TIERS, 0)
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            updates = []
+            for row in conn.execute("SELECT job_hash, company, source, company_tier FROM jobs"):
+                tier = quality.classify(row["company"], row["source"])
+                counts[tier] += 1
+                if tier != row["company_tier"]:
+                    updates.append((tier, row["job_hash"]))
+            conn.executemany("UPDATE jobs SET company_tier = ? WHERE job_hash = ?", updates)
+            scored = self._rescore_jobs(conn, self._active_profile(conn)) if updates or rescore else 0
+        return counts, scored
 
     def update_status(self, job_hash: str, status: str) -> bool:
         """Update the tracking status of a job by its hash."""
@@ -344,31 +522,46 @@ class Database:
             )
             return cur.rowcount > 0
 
-    def get_status_counts(self, tier: str | None = None) -> dict[str, int]:
+    def get_status_counts(self, tier: str | None = None, top_companies_only: bool = False) -> dict[str, int]:
         """Return count of jobs grouped by status plus total (optionally scoped to a tier)."""
         counts = {s: 0 for s in VALID_STATUSES}
-        with self._connect() as conn:
-            if tier and tier != "all":
-                rows = conn.execute(
-                    "SELECT status, COUNT(*) AS cnt FROM jobs WHERE match_tier = ? GROUP BY status",
-                    (tier,),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT status, COUNT(*) AS cnt FROM jobs GROUP BY status"
-                ).fetchall()
-        for row in rows:
-            if row["status"] in counts:
-                counts[row["status"]] = int(row["cnt"])
-        counts["all"] = sum(counts.values())
-        return counts
-
-    def get_tier_counts(self) -> dict[str, int]:
-        """Return count of jobs grouped by match_tier."""
-        counts = {t: 0 for t in VALID_TIERS}
+        where = []
+        params = []
+        if tier and tier != "all":
+            where.append("match_tier = ?")
+            params.append(tier)
+        if top_companies_only:
+            where.append("company_tier = 'verified_top'")
+        where_sql = f"WHERE {' AND '.join(where)}" if where else ""
+        hide_low_signal = tier == "primary" and not top_companies_only
+        total = 0
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT match_tier, COUNT(*) AS cnt FROM jobs GROUP BY match_tier"
+                f"SELECT status, company_tier, COUNT(*) AS cnt FROM jobs {where_sql} GROUP BY status, company_tier",
+                params,
+            )
+            for row in rows:
+                low_signal = hide_low_signal and row["company_tier"] == "low_signal"
+                status = row["status"]
+                if status in counts:
+                    if not low_signal or status in {"saved", "applied"}:
+                        counts[status] += row["cnt"]
+                    if not low_signal:
+                        total += row["cnt"]
+        counts["all"] = total
+        return counts
+
+    def get_tier_counts(self, top_companies_only: bool | None = None) -> dict[str, int]:
+        """Return count of jobs grouped by match_tier."""
+        counts = {t: 0 for t in VALID_TIERS}
+        where = {
+            True: "WHERE company_tier = 'verified_top'",
+            False: "WHERE match_tier != 'primary' OR company_tier != 'low_signal'",
+            None: "",
+        }[top_companies_only]
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT match_tier, COUNT(*) AS cnt FROM jobs {where} GROUP BY match_tier"
             ).fetchall()
         for row in rows:
             if row["match_tier"] in counts:
