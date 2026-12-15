@@ -9,6 +9,7 @@ from pathlib import Path
 import threading
 from typing import Annotated, Any, Literal
 
+from dotenv import load_dotenv
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
@@ -17,7 +18,7 @@ import yaml
 
 from collectors.base import utc_now_iso
 from core.company_quality import CompanyQuality
-from core.database import DEFAULT_DB_PATH, VALID_STATUSES, Database
+from core.database import VALID_STATUSES, Database
 from core.resume_matcher import ResumeProfile, parse_resume
 from run_pipeline import (
     DEFAULT_COMPANIES_PATH,
@@ -34,6 +35,8 @@ MAX_RESUME_BYTES = 5 * 1024 * 1024
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    """Load workspace settings and initialize the database before serving requests."""
+    load_dotenv(WEB_DIR.parent / ".env")
     _get_db().refresh_company_quality(CompanyQuality.from_config())
     yield
 
@@ -65,15 +68,16 @@ class ResumeSkillsRequest(BaseModel):
 
 @lru_cache(maxsize=1)
 def _get_db() -> Database:
-    return Database(DEFAULT_DB_PATH)
+    """Reuse the configured database handle across web requests."""
+    return Database()
 
 
 def _background_scan() -> None:
+    """Run a dashboard-triggered scan and publish its status."""
     try:
         summary = run_pipeline(
             preferences_path=DEFAULT_PREFERENCES_PATH,
             companies_path=DEFAULT_COMPANIES_PATH,
-            db_path=DEFAULT_DB_PATH,
         )
         with _scan_lock:
             _scan_state["last_summary"] = summary
@@ -111,8 +115,8 @@ def list_jobs(
     exp_bucket: Literal["all", "0-1", "1-2", "2-4", "unspecified"] = "all",
     location: str = "all",
 ) -> dict[str, Any]:
-    db = _get_db()
-    jobs = db.query_jobs(
+    """Return the requested jobs with counts and available filter options."""
+    return _get_db().get_job_feed(
         tier=tier,
         status=status,
         source=source,
@@ -124,13 +128,6 @@ def list_jobs(
         exp_bucket=exp_bucket,
         location=location,
     )
-    return {
-        "jobs": jobs,
-        "counts": db.get_status_counts(tier=tier, top_companies_only=top_companies_only),
-        "tier_counts": db.get_tier_counts(top_companies_only),
-        "sources": db.get_distinct_sources(),
-        "locations": db.get_available_locations(),
-    }
 
 
 def _resume_response(profile: ResumeProfile) -> dict[str, Any]:

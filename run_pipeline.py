@@ -24,7 +24,7 @@ from collectors import (
 )
 from collectors.base import utc_now_iso
 from core.company_quality import CompanyQuality
-from core.database import DEFAULT_DB_PATH, Database
+from core.database import Database
 from core.filter_ranker import filter_and_rank, load_preferences
 from core.notifier import notify_new_jobs
 
@@ -51,10 +51,10 @@ def load_companies(path: str | Path) -> dict[str, list[dict[str, Any]]]:
 def run_pipeline(
     preferences_path: str | Path = DEFAULT_PREFERENCES_PATH,
     companies_path: str | Path = DEFAULT_COMPANIES_PATH,
-    db_path: str | Path = DEFAULT_DB_PATH,
+    db_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Execute the full Extract -> Filter/Rank -> Store -> Notify pipeline."""
-    load_dotenv()
+    load_dotenv(BASE_DIR / ".env")
 
     run_id = uuid.uuid4().hex[:10]
     run_started_at = utc_now_iso()
@@ -184,6 +184,7 @@ def run_pipeline(
 
 
 def main() -> None:
+    """Read CLI overrides and run the scan on the configured database."""
     parser = argparse.ArgumentParser(
         description="Run the Personal Job Aggregator pipeline."
     )
@@ -199,8 +200,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--db",
-        default=str(DEFAULT_DB_PATH),
-        help="Path to SQLite database file",
+        help="Force a local SQLite database at this path",
     )
     args = parser.parse_args()
     run_pipeline(args.preferences, args.companies, args.db)
