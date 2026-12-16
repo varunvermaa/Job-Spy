@@ -255,10 +255,11 @@
       resume: null,
       resumeBusy: false,
       resumeRequest: 0,
-      jobsRequest: 0,
       scanRunning: false,
+      scanVersion: 0,
       pollTimer: null
     };
+    let activeJobsController = null;
 
     const esc = (str) => String(str ?? '')
       .replaceAll('&', '&amp;')
@@ -343,7 +344,8 @@
         state.resume = data.cleared ? null : data;
         renderResume(options.method !== 'PATCH');
         feedback.textContent = data.cleared ? 'Resume cleared.' : `${data.jobs_scored} jobs scored.`;
-        await loadJobs().catch(err => showToast(err.message, true));
+        // The edit is saved. Re-enable the controls while the jobs refresh.
+        fetchJobs().catch(err => showToast(err.message, true));
         return true;
       } catch (err) {
         feedback.classList.add('text-rose-300');
@@ -554,8 +556,11 @@
       }).join('');
     }
 
-    async function loadJobs() {
-      const request = ++state.jobsRequest;
+    async function fetchJobs() {
+      // Cancel the previous request so only the newest filters can update the list.
+      activeJobsController?.abort();
+      const controller = new AbortController();
+      activeJobsController = controller;
       const params = new URLSearchParams({
         tier: state.tier,
         status: state.status,
@@ -567,15 +572,24 @@
         top_companies_only: String(state.topCompaniesOnly),
         sort: state.sort
       });
-      const res = await fetch(`/api/jobs?${params.toString()}`);
-      if (!res.ok) throw new Error('Failed to load jobs');
-      const data = await res.json();
-      if (request !== state.jobsRequest) return;
-      renderTierTabs(data.tier_counts || {});
-      renderStatusTabs(data.counts || {});
-      renderFilterOptions('source', data.sources || [], 'All Sources');
-      renderFilterOptions('location', data.locations || [], 'All Locations');
-      renderJobs(data.jobs || []);
+      try {
+        const res = await fetch(`/api/jobs?${params.toString()}`, { signal: activeJobsController.signal });
+        if (!res.ok) throw new Error('Failed to load jobs');
+        const data = await res.json();
+        // The response body may finish reading after a newer request has started.
+        if (controller.signal.aborted) return;
+        renderTierTabs(data.tier_counts || {});
+        renderStatusTabs(data.counts || {});
+        renderFilterOptions('source', data.sources || [], 'All Sources');
+        renderFilterOptions('location', data.locations || [], 'All Locations');
+        renderJobs(data.jobs || []);
+      } catch (err) {
+        if (err.name === 'AbortError' || controller.signal.aborted) return;
+        throw err;
+      } finally {
+        // An older request may finish after a newer request has started.
+        if (activeJobsController === controller) activeJobsController = null;
+      }
     }
 
     async function setJobStatus(jobHash, newStatus) {
@@ -587,7 +601,7 @@
         });
         if (!res.ok) throw new Error('Status update failed');
         showToast(`Marked as ${newStatus}`);
-        await loadJobs();
+        await fetchJobs();
       } catch (err) {
         showToast(err.message, true);
       }
@@ -600,21 +614,15 @@
         });
         if (!res.ok) throw new Error('Rescue failed');
         showToast('Rescued to Saved in Matched Jobs!');
-        await loadJobs();
+        await fetchJobs();
       } catch (err) {
         showToast(err.message, true);
       }
     }
 
-    async function loadMetrics() {
-      const res = await fetch('/api/metrics');
-      if (!res.ok) throw new Error('Failed to load scan metrics');
-      const data = await res.json();
-      const scan = data.scan || {};
-      const run = data.latest_run;
-      const finished = state.scanRunning && !scan.is_running;
-      state.scanRunning = scan.is_running;
-
+    /** Update the scan controls and cancel any timer when the scan stops. */
+    function renderScanStatus(scan) {
+      state.scanRunning = !!scan.is_running;
       const btn = document.getElementById('run-scan-btn');
       const spinner = document.getElementById('scan-spinner');
       const btnText = document.getElementById('scan-btn-text');
@@ -634,12 +642,20 @@
         dot.className = scan.last_error
           ? 'h-2.5 w-2.5 rounded-full bg-rose-400'
           : 'h-2.5 w-2.5 rounded-full bg-emerald-400';
-        if (state.pollTimer) {
-          clearTimeout(state.pollTimer);
-          state.pollTimer = null;
-        }
+        clearTimeout(state.pollTimer);
+        state.pollTimer = null;
       }
+    }
 
+    /** Fetch the full dashboard totals on page load or after a scan finishes. */
+    async function loadMetrics() {
+      const version = state.scanVersion;
+      const res = await fetch('/api/metrics');
+      if (!res.ok) throw new Error('Failed to load scan metrics');
+      const { scan = {}, latest_run: run } = await res.json();
+      // An initial metrics response can arrive after a manual scan has started.
+      if (version !== state.scanVersion) return;
+      renderScanStatus(scan);
       if (run) {
         if (!scan.is_running) {
           document.getElementById('latest-run-label').textContent =
@@ -665,16 +681,33 @@
         document.getElementById('latest-run-label').textContent =
           'No pipeline runs recorded yet. Click "Run Scan Now" to start.';
       }
-      if (scan.is_running && !state.pollTimer) state.pollTimer = setTimeout(pollScan, 4000);
-      if (finished) await loadJobs().catch(err => showToast(err.message, true));
+      scheduleScanPoll();
     }
 
+    /** Schedule only one follow-up request while a scan is known to be running. */
+    function scheduleScanPoll(delay = 4000) {
+      if (state.scanRunning && state.pollTimer === null) state.pollTimer = setTimeout(pollScan, delay);
+    }
+
+    /** Check scan progress in RAM and refresh the dashboard once on completion. */
     async function pollScan() {
       state.pollTimer = null;
+      if (!state.scanRunning) return;
+      const version = state.scanVersion;
       try {
-        await loadMetrics();
+        // Status checks bypass Neon while the scan is running.
+        const res = await fetch('/api/scan/status');
+        if (!res.ok) throw new Error('Failed to check scan status');
+        const scan = await res.json();
+        if (version !== state.scanVersion) return;
+        renderScanStatus(scan);
+        if (state.scanRunning) {
+          scheduleScanPoll();
+        } else {
+          await Promise.all([loadMetrics(), fetchJobs()]).catch(err => showToast(err.message, true));
+        }
       } catch (err) {
-        state.pollTimer = setTimeout(pollScan, 8000);
+        if (version === state.scanVersion) scheduleScanPoll(8000);
       }
     }
 
@@ -682,9 +715,10 @@
       const res = await fetch('/api/scan', { method: 'POST' });
       if (!res.ok) throw new Error('Failed to start scan');
       const data = await res.json();
-      state.scanRunning = data.started || data.scan?.is_running || state.scanRunning;
+      state.scanVersion++;
+      renderScanStatus({ ...data.scan, is_running: data.started || data.scan?.is_running });
       showToast(data.message || 'Scan started');
-      await loadMetrics();
+      scheduleScanPoll();
     }
 
     async function openPreferences() {
@@ -719,7 +753,16 @@
       }
       closePreferences();
       showToast('Preferences & companies saved!');
-      await loadJobs().catch(err => showToast(err.message, true));
+      await fetchJobs().catch(err => showToast(err.message, true));
+    }
+
+    // Wait for a pause in typing so a burst of keystrokes sends one request.
+    function debounce(callback, delay) {
+      let timer;
+      return (...args) => {
+        clearTimeout(timer);
+        timer = setTimeout(() => callback(...args), delay);
+      };
     }
 
     // Wire events
@@ -727,42 +770,53 @@
       btn.addEventListener('click', () => {
         state.tier = btn.dataset.tier;
         state.status = 'all';
-        loadJobs();
+        fetchJobs();
       });
     });
 
     document.querySelectorAll('.status-tab').forEach(btn => {
       btn.addEventListener('click', () => {
         state.status = btn.dataset.status;
-        loadJobs();
+        fetchJobs();
       });
     });
 
     for (const filter of ['source', 'experience', 'location', 'sort']) {
       document.getElementById(`filter-${filter}`).addEventListener('change', (e) => {
         state[filter] = e.target.value;
-        loadJobs().catch(err => showToast(err.message, true));
+        fetchJobs().catch(err => showToast(err.message, true));
       });
     }
 
     document.getElementById('filter-top-companies').addEventListener('change', (e) => {
       state.topCompaniesOnly = e.target.checked;
-      loadJobs().catch(err => showToast(err.message, true));
+      fetchJobs().catch(err => showToast(err.message, true));
     });
 
-    document.getElementById('filter-min-score').addEventListener('input', (e) => {
+    const scoreSlider = document.getElementById('filter-min-score');
+    const scoreLabel = document.getElementById('min-score-val');
+
+    // Input fires throughout a drag so the label can follow the thumb.
+    scoreSlider.addEventListener('input', (e) => {
+      scoreLabel.textContent = `${e.target.value}%`;
+    });
+
+    // Change commits the score and refreshes the results once.
+    scoreSlider.addEventListener('change', (e) => {
       state.minScore = Number(e.target.value);
-      document.getElementById('min-score-val').textContent = `${state.minScore}%`;
-      loadJobs();
+      fetchJobs().catch(err => showToast(err.message, true));
     });
 
-    let searchDebounce = null;
-    document.getElementById('filter-search').addEventListener('input', (e) => {
-      clearTimeout(searchDebounce);
-      searchDebounce = setTimeout(() => {
-        state.search = e.target.value;
-        loadJobs();
-      }, 200);
+    const searchBox = document.getElementById('filter-search');
+    const updateSearch = debounce((value) => {
+      // Typing and deleting back to the current search needs no refresh.
+      if (value === state.search) return;
+      state.search = value;
+      fetchJobs().catch(err => showToast(err.message, true));
+    }, 350);
+
+    searchBox.addEventListener('input', (e) => {
+      updateSearch(e.target.value);
     });
 
     const resumeFile = document.getElementById('resume-file');
@@ -812,7 +866,7 @@
     document.getElementById('cancel-prefs-btn').addEventListener('click', closePreferences);
     document.getElementById('save-prefs-btn').addEventListener('click', savePreferences);
 
-    loadResume().catch(err => showToast(err.message, true)).then(loadJobs).catch(err => showToast(err.message, true));
+    loadResume().catch(err => showToast(err.message, true)).then(fetchJobs).catch(err => showToast(err.message, true));
     loadMetrics().catch(err => showToast(err.message, true));
   </script>
 </body>

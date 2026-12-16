@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
-from collections.abc import Iterable
+from contextlib import closing, contextmanager, suppress
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
+from itertools import islice
 import json
 import os
 from pathlib import Path
+from queue import LifoQueue
 import re
 import sqlite3
 import ssl
+from threading import BoundedSemaphore, Lock
 from typing import Any, Iterator
 from urllib.parse import parse_qs, unquote, urlparse
+
+from pg8000.dbapi import DatabaseError, InterfaceError
 
 from collectors.base import DateNormalizer, Job, LocationNormalizer, compute_canonical_key, normalize_url
 from core.company_quality import ATS_SOURCES, COMPANY_TIERS, CompanyQuality
@@ -112,6 +117,88 @@ class _PostgresConnection:
 _Connection = sqlite3.Connection | _PostgresConnection
 
 
+class _PostgresConnectionPool:
+    """Lease up to four PostgreSQL sessions and reuse the most recent one first."""
+
+    def __init__(self, connect: Callable[[], Any]) -> None:
+        """Store a connection factory and allocate pool slots lazily."""
+        self._connect = connect
+        self._idle = LifoQueue(maxsize=4)
+        self._slots = BoundedSemaphore(4)
+        self._lock = Lock()
+        self._closed = False
+
+    @staticmethod
+    def _disconnected(error: BaseException) -> bool:
+        """Recognize socket failures and server disconnects reported as SQL errors."""
+        if isinstance(error, (InterfaceError, OSError)):
+            return True
+        if isinstance(error, DatabaseError) and error.args and isinstance(error.args[0], dict):
+            code = error.args[0].get("C", "")
+            return code.startswith("08") or code in {"57P01", "57P02", "57P03", "57P05", "25P03"}
+        return False
+
+    @staticmethod
+    def _discard(raw: Any) -> None:
+        """Close a session even if its socket has already failed."""
+        if raw is not None:
+            with suppress(InterfaceError, OSError):
+                raw.close()
+
+    @contextmanager
+    def transaction(self) -> Iterator[_PostgresConnection]:
+        """Borrow a live connection for one transaction and return it clean."""
+        with self._slots:
+            with self._lock:
+                if self._closed:
+                    raise RuntimeError("The PostgreSQL connection pool is closed.")
+                raw = None if self._idle.empty() else self._idle.get_nowait()
+            for attempt in range(2):
+                try:
+                    if raw is None:
+                        raw = self._connect()
+                    # Use the required BEGIN to catch dead sockets before any work can be replayed.
+                    raw.autocommit = True
+                    with closing(raw.cursor()) as cursor:
+                        cursor.execute("BEGIN")
+                    raw.autocommit = False
+                    break
+                except BaseException as error:
+                    self._discard(raw)
+                    raw = None
+                    if attempt or not self._disconnected(error):
+                        raise
+            try:
+                yield _PostgresConnection(raw)
+                raw.commit()
+            except BaseException as error:
+                # An interrupted transaction or commit is unsafe to replay.
+                if self._disconnected(error):
+                    self._discard(raw)
+                    raw = None
+                else:
+                    try:
+                        raw.rollback()
+                    except Exception:
+                        self._discard(raw)
+                        raw = None
+                raise
+            finally:
+                if raw is not None:
+                    with self._lock:
+                        if self._closed:
+                            self._discard(raw)
+                        else:
+                            self._idle.put_nowait(raw)
+
+    def close(self) -> None:
+        """Close idle sessions now and close active sessions when returned."""
+        with self._lock:
+            self._closed = True
+            while not self._idle.empty():
+                self._discard(self._idle.get_nowait())
+
+
 def backfill_job_metadata(conn: _Connection) -> None:
     """Normalize stored job locations, experience requirements, and posted dates."""
     rows = conn.execute("SELECT job_hash, title, location, full_description, description_snippet, posted_at, first_seen_at FROM jobs").fetchall()
@@ -133,12 +220,20 @@ class Database:
         url = os.getenv("DATABASE_URL", "").strip() if db_path is None else ""
         self.postgres = bool(url)
         if self.postgres:
-            self._pg_options = _parse_postgres_url(url)
-            self._tls = ssl.create_default_context()
+            from pg8000.dbapi import connect
+
+            options = _parse_postgres_url(url)
+            tls = ssl.create_default_context()
+            self._pool = _PostgresConnectionPool(lambda: connect(**options, ssl_context=tls))
         else:
             self.db_path = Path(db_path or os.getenv("JOB_HUNTER_DB") or DEFAULT_DB_PATH)
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.init_db()
+
+    def close(self) -> None:
+        """Release any PostgreSQL connections held by this database."""
+        if self.postgres:
+            self._pool.close()
 
     @contextmanager
     def _connect(self, existing: _Connection | None = None) -> Iterator[_Connection]:
@@ -147,18 +242,16 @@ class Database:
             yield existing
             return
         if self.postgres:
-            from pg8000.dbapi import connect
-
-            raw = connect(**self._pg_options, ssl_context=self._tls)
-            conn = _PostgresConnection(raw)
-        else:
-            raw = conn = sqlite3.connect(self.db_path, timeout=30.0)
-            raw.row_factory = sqlite3.Row
+            with self._pool.transaction() as conn:
+                yield conn
+            return
+        conn = sqlite3.connect(self.db_path, timeout=30.0)
+        conn.row_factory = sqlite3.Row
         try:
             yield conn
-            raw.commit()
+            conn.commit()
         finally:
-            raw.close()
+            conn.close()
 
     def _begin_write(self, conn: _Connection) -> None:
         """Serialize multi-statement writes that depend on earlier reads."""
@@ -535,41 +628,40 @@ class Database:
             conn.execute("DELETE FROM resume_profiles")
             conn.execute("UPDATE jobs SET resume_score = NULL, matched_skills = '[]', missing_skills = '[]'")
 
-    @staticmethod
-    def _write_resume_scores(conn: _Connection, updates: Iterable[ResumeMatch]) -> None:
-        """Store match scores and skill lists in the caller's transaction."""
-        rows = ((match.resume_score, json.dumps(match.matched_skills), json.dumps(match.missing_skills), match.job_hash)
+    def bulk_update_resume_scores(
+        self, updates: Iterable[ResumeMatch], *, _conn: _Connection | None = None
+    ) -> None:
+        """Write resume scores atomically, sharing the profile transaction when supplied."""
+        rows = ((match.job_hash, match.resume_score, json.dumps(match.matched_skills), json.dumps(match.missing_skills))
                 for match in updates)
-        if isinstance(conn, _PostgresConnection):
-            # Send scores in one statement instead of making a network round trip per job.
-            fields = ("resume_score", "matched_skills", "missing_skills", "job_hash")
-            payload = json.dumps([dict(zip(fields, row)) for row in rows])
-            conn.execute("""
-                UPDATE jobs SET resume_score = scores.resume_score, matched_skills = scores.matched_skills,
-                    missing_skills = scores.missing_skills
-                FROM json_to_recordset(CAST(? AS json))
-                  AS scores(resume_score double precision, matched_skills text, missing_skills text, job_hash text)
-                WHERE jobs.job_hash = scores.job_hash
-            """, (payload,))
-            return
-        conn.executemany(
-            "UPDATE jobs SET resume_score = ?, matched_skills = ?, missing_skills = ? WHERE job_hash = ?",
-            rows,
-        )
+        with self._connect(_conn) as conn:
+            if _conn is None:
+                self._begin_write(conn)
+            if not self.postgres:
+                conn.executemany(
+                    "UPDATE jobs SET resume_score = ?, matched_skills = ?, missing_skills = ? WHERE job_hash = ?",
+                    ((score, matched, missing, job_hash) for job_hash, score, matched, missing in rows),
+                )
+                return
 
-    def bulk_update_resume_scores(self, updates: Iterable[ResumeMatch]) -> None:
-        """Write a batch of scores in its own transaction."""
-        with self._connect() as conn:
-            self._begin_write(conn)
-            self._write_resume_scores(conn, updates)
+            # Bound VALUES batches use one network round trip per 200 scores.
+            while batch := list(islice(rows, 200)):
+                unique_rows = {row[0]: row for row in batch}.values()
+                values = ", ".join(["(?, ?, ?, ?)"] * len(unique_rows))
+                conn.execute(f"""
+                    UPDATE jobs AS j SET resume_score = CAST(v.resume_score AS DOUBLE PRECISION),
+                        matched_skills = v.matched_skills, missing_skills = v.missing_skills
+                    FROM (VALUES {values}) AS v(job_hash, resume_score, matched_skills, missing_skills)
+                    WHERE j.job_hash = v.job_hash
+                """, tuple(value for row in unique_rows for value in row))
 
     def _rescore_jobs(self, conn: _Connection, profile: ResumeProfile | None) -> int:
-        """Score the stored corpus against the active resume."""
+        """Score the stored job corpus and persist scores with the profile change."""
         if profile is None:
             return 0
         jobs = conn.execute("SELECT job_hash, title, full_description, description_snippet, company_tier FROM jobs")
         matches = score_jobs(profile, (dict(job) for job in jobs))
-        self._write_resume_scores(conn, matches)
+        self.bulk_update_resume_scores(matches, _conn=conn)
         return len(matches)
 
     @staticmethod
@@ -744,42 +836,38 @@ class Database:
     def get_latest_run_summary(self, history_limit: int = 25) -> dict[str, Any]:
         """Return aggregated metrics for the latest run plus recent per-source rows."""
         with self._connect() as conn:
-            latest_row = conn.execute(
-                "SELECT run_id, started_at FROM run_metrics ORDER BY id DESC LIMIT 1"
-            ).fetchone()
-
-            if not latest_row:
-                return {"latest_run": None, "recent_metrics": []}
-
-            latest_run_id = latest_row["run_id"]
-            latest_sources = conn.execute(
+            rows = conn.execute(
                 """
+                WITH latest_run AS (SELECT run_id FROM run_metrics ORDER BY id DESC LIMIT 1),
+                     recent AS (SELECT id FROM run_metrics ORDER BY id DESC LIMIT ?)
                 SELECT run_id, started_at, duration_seconds, source,
                        jobs_fetched, jobs_matched, new_jobs_saved,
-                       error_count, error_summary
-                FROM run_metrics
-                WHERE run_id = ?
-                ORDER BY id ASC
-                """,
-                (latest_run_id,),
-            ).fetchall()
-
-            recent_rows = conn.execute(
-                """
-                SELECT run_id, started_at, duration_seconds, source,
-                       jobs_fetched, jobs_matched, new_jobs_saved,
-                       error_count, error_summary
-                FROM run_metrics
-                ORDER BY id DESC
-                LIMIT ?
+                       error_count, error_summary,
+                       run_id = (SELECT run_id FROM latest_run) AS is_latest,
+                       id IN (SELECT id FROM recent) AS is_recent
+                FROM run_metrics WHERE id IN (
+                    SELECT id FROM recent
+                    UNION SELECT id FROM run_metrics WHERE run_id = (SELECT run_id FROM latest_run)
+                ) ORDER BY id DESC
                 """,
                 (int(history_limit),),
             ).fetchall()
 
-        sources_list = [dict(r) for r in latest_sources]
+        if not rows:
+            return {"latest_run": None, "recent_metrics": []}
+        sources_list, recent_rows = [], []
+        for row in rows:
+            metric = dict(row)
+            is_recent, is_latest = metric.pop("is_recent"), metric.pop("is_latest")
+            if is_recent:
+                recent_rows.append(metric)
+            if is_latest:
+                sources_list.append(metric)
+        sources_list.reverse()
+
         summary = {
-            "run_id": latest_run_id,
-            "started_at": latest_row["started_at"],
+            "run_id": rows[0]["run_id"],
+            "started_at": rows[0]["started_at"],
             "total_duration_seconds": round(
                 sum(float(r["duration_seconds"]) for r in sources_list), 2
             ),
@@ -791,5 +879,5 @@ class Database:
         }
         return {
             "latest_run": summary,
-            "recent_metrics": [dict(r) for r in recent_rows],
+            "recent_metrics": recent_rows,
         }

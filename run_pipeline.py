@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import closing, nullcontext
 import logging
 from pathlib import Path
 import time
@@ -52,10 +53,17 @@ def run_pipeline(
     preferences_path: str | Path = DEFAULT_PREFERENCES_PATH,
     companies_path: str | Path = DEFAULT_COMPANIES_PATH,
     db_path: str | Path | None = None,
+    *,
+    database: Database | None = None,
 ) -> dict[str, Any]:
-    """Execute the full Extract -> Filter/Rank -> Store -> Notify pipeline."""
+    """Run the scan with a supplied database or own its connection lifecycle."""
     load_dotenv(BASE_DIR / ".env")
+    with (nullcontext(database) if database is not None else closing(Database(db_path))) as db:
+        return _scan(db, preferences_path, companies_path)
 
+
+def _scan(db: Database, preferences_path: str | Path, companies_path: str | Path) -> dict[str, Any]:
+    """Collect, rank, store, and notify using the selected database."""
     run_id = uuid.uuid4().hex[:10]
     run_started_at = utc_now_iso()
     overall_start = time.perf_counter()
@@ -63,7 +71,6 @@ def run_pipeline(
     preferences = load_preferences(preferences_path)
     companies = load_companies(companies_path)
     company_quality = CompanyQuality(preferences, companies)
-    db = Database(db_path)
     known_urls = db.get_known_urls()
 
     sources_plan = [

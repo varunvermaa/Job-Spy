@@ -7,10 +7,11 @@ from functools import lru_cache
 import logging
 from pathlib import Path
 import threading
+from time import perf_counter
 from typing import Annotated, Any, Literal
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, HTTPException, Request, Response, UploadFile
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field, StringConstraints
@@ -37,8 +38,13 @@ MAX_RESUME_BYTES = 5 * 1024 * 1024
 async def lifespan(_: FastAPI):
     """Load workspace settings and initialize the database before serving requests."""
     load_dotenv(WEB_DIR.parent / ".env")
-    _get_db().refresh_company_quality(CompanyQuality.from_config())
-    yield
+    db = _get_db()
+    try:
+        db.refresh_company_quality(CompanyQuality.from_config())
+        yield
+    finally:
+        db.close()
+        _get_db.cache_clear()
 
 
 app = FastAPI(title="Personal Job Aggregator & Tracker", version="1.0.0", lifespan=lifespan)
@@ -78,6 +84,7 @@ def _background_scan() -> None:
         summary = run_pipeline(
             preferences_path=DEFAULT_PREFERENCES_PATH,
             companies_path=DEFAULT_COMPANIES_PATH,
+            database=_get_db(),
         )
         with _scan_lock:
             _scan_state["last_summary"] = summary
@@ -104,6 +111,7 @@ def dashboard(request: Request) -> HTMLResponse:
 
 @app.get("/api/jobs")
 def list_jobs(
+    response: Response,
     tier: str = "primary",
     status: str = "all",
     source: str = "all",
@@ -116,7 +124,8 @@ def list_jobs(
     location: str = "all",
 ) -> dict[str, Any]:
     """Return the requested jobs with counts and available filter options."""
-    return _get_db().get_job_feed(
+    started = perf_counter()
+    results = _get_db().get_job_feed(
         tier=tier,
         status=status,
         source=source,
@@ -128,6 +137,8 @@ def list_jobs(
         exp_bucket=exp_bucket,
         location=location,
     )
+    response.headers["Server-Timing"] = f"db;dur={(perf_counter() - started) * 1000:.1f}"
+    return results
 
 
 def _resume_response(profile: ResumeProfile) -> dict[str, Any]:
@@ -161,11 +172,14 @@ def get_resume() -> dict[str, Any] | None:
 
 
 @app.patch("/api/resume/skills")
-def update_resume_skills(body: ResumeSkillsRequest) -> dict[str, Any]:
+def update_resume_skills(body: ResumeSkillsRequest, response: Response) -> dict[str, Any]:
+    """Save the edited skills and report how long rescoring took."""
+    started = perf_counter()
     result = _get_db().update_resume_skills(body.skills)
     if result is None:
         raise HTTPException(status_code=404, detail="Upload a resume before editing skills.")
     profile, jobs_scored, preview = result
+    response.headers["Server-Timing"] = f"rescore;dur={(perf_counter() - started) * 1000:.1f}"
     return {**_resume_response(profile), "jobs_scored": jobs_scored, "top_matches_preview": preview}
 
 
@@ -214,9 +228,11 @@ def rescue_job(job_hash: str) -> dict[str, Any]:
 
 
 @app.get("/api/metrics")
-def get_metrics() -> dict[str, Any]:
-    db = _get_db()
-    metrics = db.get_latest_run_summary()
+def get_metrics(response: Response) -> dict[str, Any]:
+    """Return recent runs and the active scan state with a database timing."""
+    started = perf_counter()
+    metrics = _get_db().get_latest_run_summary()
+    response.headers["Server-Timing"] = f"db;dur={(perf_counter() - started) * 1000:.1f}"
     with _scan_lock:
         scan_copy = dict(_scan_state)
     return {
@@ -226,8 +242,17 @@ def get_metrics() -> dict[str, Any]:
     }
 
 
+@app.get("/api/scan/status")
+async def get_scan_status(response: Response) -> dict[str, Any]:
+    """Read the latest scan state from RAM without querying Neon."""
+    response.headers["Cache-Control"] = "no-store"
+    with _scan_lock:
+        return {key: _scan_state[key] for key in ("is_running", "started_at", "finished_at", "last_error")}
+
+
 @app.post("/api/scan")
 def trigger_scan() -> dict[str, Any]:
+    """Start one background scan at a time and return its initial state."""
     with _scan_lock:
         if _scan_state["is_running"]:
             return {
@@ -239,13 +264,14 @@ def trigger_scan() -> dict[str, Any]:
         _scan_state["started_at"] = utc_now_iso()
         _scan_state["finished_at"] = None
         _scan_state["last_error"] = None
+        scan = dict(_scan_state)
 
     thread = threading.Thread(target=_background_scan, daemon=True)
     thread.start()
     return {
         "started": True,
         "message": "Background scan started.",
-        "scan": dict(_scan_state),
+        "scan": scan,
     }
 
 
