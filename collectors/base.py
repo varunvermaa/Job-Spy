@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import html
 import re
+import unicodedata
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
@@ -40,6 +41,65 @@ _TRACKING_PARAMS = {
 def utc_now_iso() -> str:
     """Return current UTC timestamp in ISO-8601 format."""
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+class DateNormalizer:
+    """Convert source dates to UTC calendar dates."""
+
+    @staticmethod
+    def to_iso_date(raw_value: str | int | float | None, *, as_of: str = "") -> str:
+        """Normalize an absolute date or resolve a relative label as of a UTC date."""
+        if raw_value is None or isinstance(raw_value, bool):
+            return ""
+        value = str(raw_value).strip()
+        relative = re.fullmatch(r"(?:posted\s+)?(today|yesterday|(\d+)\+?\s+days?\s+ago)", value, re.I)
+        try:
+            if relative:
+                days = int(relative[2]) if relative[2] else int(relative[1].lower() == "yesterday")
+                reference = date.fromisoformat(as_of) if as_of else datetime.now(timezone.utc).date()
+                return (reference - timedelta(days=days)).isoformat()
+            if isinstance(raw_value, (int, float)) or re.fullmatch(r"-?\d{9,}", value):
+                stamp = float(value)
+                # Current epoch milliseconds have three more digits than epoch seconds.
+                seconds = stamp / 1000 if abs(stamp) >= 1e11 else stamp
+                return datetime.fromtimestamp(seconds, timezone.utc).date().isoformat()
+            stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            return (stamp.astimezone(timezone.utc) if stamp.tzinfo else stamp).date().isoformat()
+        except (ValueError, OverflowError, OSError):
+            return ""
+
+
+class LocationNormalizer:
+    """Assign a canonical Indian hub to a source location."""
+
+    _CITIES = {
+        "bangalore": "Bengaluru", "bengaluru": "Bengaluru", "hyderabad": "Hyderabad",
+        "pune": "Pune", "mumbai": "Mumbai", "thane": "Mumbai", "chennai": "Chennai",
+        "gurgaon": "Delhi NCR", "gurugram": "Delhi NCR", "noida": "Delhi NCR",
+        "delhi": "Delhi NCR", "ncr": "Delhi NCR",
+    }
+    _STATES = {"karnataka": "Bengaluru", "telangana": "Hyderabad", "tamil nadu": "Chennai"}
+    _CODES = {"ka": "Bengaluru", "ts": "Hyderabad", "tg": "Hyderabad", "mh": "Mumbai",
+              "hr": "Delhi NCR", "dl": "Delhi NCR", "up": "Delhi NCR", "tn": "Chennai"}
+
+    @classmethod
+    def extract_city(cls, raw_location: str) -> str:
+        """Recognize remote work, city names, and state-level aliases."""
+        text = unicodedata.normalize("NFKD", raw_location.lower()).encode("ascii", "ignore").decode()
+        words = re.findall(r"[a-z]+", text)
+        if not words or words == ["unspecified"]:
+            return "Other"
+        text = " ".join(words)
+        if re.search(r"\b(?:remote|wfh|work from home)\b", text):
+            return "Remote (India)"
+        for word in words:
+            if word in cls._CITIES:
+                return cls._CITIES[word]
+        if "india" in words:
+            for word in words:
+                if word in cls._CODES:
+                    return cls._CODES[word]
+        return next((city for state, city in cls._STATES.items() if re.search(rf"\b{state}\b", text)), "Other India")
 
 
 def clean_html_to_text(raw_html: str | None) -> str:
@@ -130,13 +190,18 @@ class Job:
     canonical_key: str = ""
     status: str = "new"
     first_seen_at: str = field(default_factory=utc_now_iso)
-    posted_at: str | None = None
+    posted_at: str | int | float | None = None
     job_hash: str = ""
+    min_yoe: int | None = None
+    max_yoe: int | None = None
+    location_city: str = field(init=False)
 
     def __post_init__(self) -> None:
         self.title = (self.title or "").strip()
         self.company = (self.company or "").strip()
         self.location = (self.location or "Unspecified").strip()
+        self.location_city = LocationNormalizer.extract_city(self.location)
+        self.posted_at = DateNormalizer.to_iso_date(self.posted_at) or None
         self.source = (self.source or "unknown").strip().lower()
         self.apply_url = (self.apply_url or "").strip()
         if not self.description_snippet and self.full_description:

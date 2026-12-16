@@ -47,6 +47,43 @@
       </div>
     </header>
 
+    <section id="resume-panel" aria-label="Resume matching"
+      class="mt-5 rounded-xl border border-dashed border-indigo-500/40 bg-indigo-950/25 p-4 transition">
+      <input id="resume-file" class="hidden" type="file" accept=".pdf,.txt,.md" />
+      <div id="resume-empty" class="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <button id="resume-upload" type="button"
+          class="rounded-lg bg-indigo-600 px-3.5 py-2 text-sm font-semibold text-white hover:bg-indigo-500 disabled:opacity-50">
+          Upload Resume (PDF)
+        </button>
+        <div>
+          <p class="text-sm text-slate-200">Upload your resume to auto-extract skills and rank jobs by real fit.</p>
+          <p class="text-xs text-slate-400">Drop a PDF, TXT, or Markdown file here, up to 5 MB.</p>
+        </div>
+      </div>
+      <div id="resume-active" class="hidden space-y-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="min-w-0">
+            <p class="text-sm font-semibold text-white break-all" id="resume-name"></p>
+            <time class="text-xs text-slate-400" id="resume-date"></time>
+          </div>
+          <div class="flex gap-2">
+            <button id="resume-replace" type="button" class="rounded-lg border border-slate-700 px-3 py-1.5 text-xs hover:bg-slate-800 disabled:opacity-50">Replace</button>
+            <button id="resume-clear" type="button" class="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-50">Clear</button>
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <div id="resume-skills" class="flex flex-wrap items-center gap-1.5" aria-label="Resume skills"></div>
+          <form id="resume-skill-form" class="flex items-center gap-1.5">
+            <input id="resume-skill-input" type="text" maxlength="80" required autocomplete="off"
+              aria-label="Add a skill" placeholder="+ Add skill"
+              class="w-32 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100 focus:border-indigo-500 focus:outline-none disabled:opacity-50" />
+            <button type="submit" class="rounded-md bg-slate-800 px-2 py-1 text-xs text-indigo-200 hover:bg-slate-700 disabled:opacity-50">Add</button>
+          </form>
+        </div>
+      </div>
+      <p id="resume-feedback" class="hidden mt-2 text-xs text-slate-300" role="status" aria-live="polite"></p>
+    </section>
+
     <!-- Latest Run Observability Banner -->
     <section id="metrics-banner" class="mt-5 rounded-xl bg-slate-900/90 border border-slate-800 p-4">
       <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
@@ -108,40 +145,67 @@
         <button data-status="ignored" class="status-tab px-3 py-1.5 rounded-lg text-xs font-medium border transition">Ignored <span class="count-badge ml-1 opacity-75">0</span></button>
       </div>
 
-      <div class="grid grid-cols-1 sm:grid-cols-12 gap-3">
-        <div class="sm:col-span-5">
-          <label class="block text-[11px] uppercase tracking-wider text-slate-400 mb-1">Keyword / Company Search</label>
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3">
+        <div class="lg:col-span-4">
+          <label for="filter-search" class="block text-[11px] uppercase tracking-wider text-slate-400 mb-1">Keyword / Company Search</label>
           <input id="filter-search" type="text" placeholder="Search title, company, location, skill, or reason..."
             class="w-full px-3 py-2 text-sm rounded-lg bg-slate-950 border border-slate-800 text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500" />
         </div>
-        <div class="sm:col-span-3">
-          <label class="block text-[11px] uppercase tracking-wider text-slate-400 mb-1">Source</label>
+        <div class="lg:col-span-2">
+          <label for="filter-source" class="block text-[11px] uppercase tracking-wider text-slate-400 mb-1">Source</label>
           <select id="filter-source"
             class="w-full px-3 py-2 text-sm rounded-lg bg-slate-950 border border-slate-800 text-slate-100 focus:outline-none focus:border-indigo-500">
             <option value="all">All Sources</option>
           </select>
         </div>
-        <div class="sm:col-span-4">
-          <label class="block text-[11px] uppercase tracking-wider text-slate-400 mb-1">
-            Minimum Match Score: <span id="min-score-val" class="text-indigo-300 font-semibold">0%</span>
-          </label>
-          <input id="filter-min-score" type="range" min="0" max="100" step="5" value="0"
-            class="w-full accent-indigo-500 mt-2 cursor-pointer" />
+        <div class="lg:col-span-2">
+          <label for="filter-experience" class="block text-[11px] uppercase tracking-wider text-slate-400 mb-1">Experience</label>
+          <select id="filter-experience" class="w-full px-3 py-2 text-sm rounded-lg bg-slate-950 border border-slate-800 text-slate-100 focus:outline-none focus:border-indigo-500">
+            <option value="all">All Experience</option>
+            <option value="0-1">0–1 yrs (Fresher)</option>
+            <option value="1-2">1–2 yrs</option>
+            <option value="2-4">2–4 yrs</option>
+            <option value="unspecified">Not specified</option>
+          </select>
         </div>
+        <div class="lg:col-span-2">
+          <label for="filter-location" class="block text-[11px] uppercase tracking-wider text-slate-400 mb-1">Location</label>
+          <select id="filter-location" class="w-full px-3 py-2 text-sm rounded-lg bg-slate-950 border border-slate-800 text-slate-100 focus:outline-none focus:border-indigo-500">
+            <option value="all">All Locations</option>
+          </select>
+        </div>
+        <div class="lg:col-span-2">
+          <label for="filter-sort" class="block text-[11px] uppercase tracking-wider text-slate-400 mb-1">Sort By</label>
+          <select id="filter-sort" class="w-full px-3 py-2 text-sm rounded-lg bg-slate-950 border border-slate-800 text-slate-100 focus:outline-none focus:border-indigo-500">
+            <option value="resume_score" disabled>Best Resume Match</option>
+            <option value="match_score" selected>Rule Score</option>
+            <option value="newest">Newest</option>
+          </select>
+        </div>
+      </div>
+      <div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+        <label class="inline-flex cursor-pointer items-center gap-2.5 text-sm font-medium text-slate-200">
+          <input id="filter-top-companies" class="peer sr-only" type="checkbox" role="switch" checked />
+          <span aria-hidden="true" class="relative h-5 w-9 rounded-full bg-slate-700 transition after:absolute after:left-0.5 after:top-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition peer-checked:bg-indigo-600 peer-checked:after:translate-x-4 peer-focus-visible:ring-2 peer-focus-visible:ring-indigo-300"></span>
+          Top Companies / Direct ATS Only
+        </label>
+        <label for="filter-min-score" class="flex flex-wrap items-center gap-2 text-[11px] uppercase tracking-wider text-slate-400">
+          Minimum Rule Score <span id="min-score-val" class="text-indigo-300 font-semibold">0%</span>
+          <input id="filter-min-score" type="range" min="0" max="100" step="5" value="0" class="w-32 accent-indigo-500 cursor-pointer" />
+        </label>
       </div>
     </section>
 
     <!-- Results Header -->
     <div class="mt-5 flex items-center justify-between text-xs text-slate-400">
       <span id="results-count">Showing 0 jobs</span>
-      <span>Sorted by match score &darr;, first seen &darr;</span>
     </div>
 
     <!-- Job Cards List -->
     <main id="jobs-container" class="mt-3 space-y-3"></main>
 
     <!-- Toast Notification -->
-    <div id="toast" class="hidden fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-lg bg-slate-800 border border-slate-700 text-sm text-white shadow-xl"></div>
+    <div id="toast" role="status" class="hidden fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-lg bg-slate-800 border border-slate-700 text-sm text-white shadow-xl"></div>
   </div>
 
   <!-- Preferences Modal -->
@@ -182,10 +246,20 @@
       tier: 'primary',
       status: 'all',
       source: 'all',
+      experience: 'all',
+      location: 'all',
       minScore: 0,
       search: '',
+      topCompaniesOnly: true,
+      sort: 'match_score',
+      resume: null,
+      resumeBusy: false,
+      resumeRequest: 0,
+      scanRunning: false,
+      scanVersion: 0,
       pollTimer: null
     };
+    let activeJobsController = null;
 
     const esc = (str) => String(str ?? '')
       .replaceAll('&', '&amp;')
@@ -210,6 +284,92 @@
       if (score >= 50) return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30';
       if (score >= 25) return 'bg-amber-500/15 text-amber-300 border-amber-500/30';
       return 'bg-slate-800 text-slate-300 border-slate-700';
+    }
+
+    const skillNames = {
+      'aws': 'AWS', 'ci/cd': 'CI/CD', 'c++': 'C++', 'c#': 'C#', 'fastapi': 'FastAPI',
+      'gcp': 'GCP', 'grpc': 'gRPC', 'ios': 'iOS', 'javascript': 'JavaScript',
+      'mongodb': 'MongoDB', 'mysql': 'MySQL', 'next.js': 'Next.js', 'node.js': 'Node.js',
+      'postgresql': 'PostgreSQL', 'rest api': 'REST API', 'sql': 'SQL', 'typescript': 'TypeScript'
+    };
+    const skillName = skill => Object.hasOwn(skillNames, skill)
+      ? skillNames[skill]
+      : skill.replace(/\b[a-z]/g, letter => letter.toUpperCase());
+
+    function renderResume(resetSort = false) {
+      const { resume } = state;
+      document.getElementById('resume-empty').classList.toggle('hidden', !!resume);
+      document.getElementById('resume-active').classList.toggle('hidden', !resume);
+      const sort = document.getElementById('filter-sort');
+      sort.options[0].disabled = !resume;
+      if (resetSort) state.sort = resume ? 'resume_score' : 'match_score';
+      sort.value = state.sort;
+      if (!resume) return;
+
+      document.getElementById('resume-name').textContent = resume.filename;
+      const date = document.getElementById('resume-date');
+      date.dateTime = resume.uploaded_at;
+      date.textContent = `Uploaded ${new Date(resume.uploaded_at).toLocaleString()}`;
+      document.getElementById('resume-skills').innerHTML = resume.extracted_skills.map((skill, index) => {
+        const label = esc(skillName(skill));
+        return `<span class="inline-flex items-center gap-1 rounded-md border border-indigo-500/25 bg-indigo-500/10 pl-2 text-xs text-indigo-200">
+          ${label}<button type="button" data-remove-skill="${index}" aria-label="Remove ${label}"
+            class="px-1.5 py-0.5 text-indigo-300 hover:text-white disabled:opacity-50">&times;</button></span>`;
+      }).join('');
+    }
+
+    async function loadResume() {
+      const request = ++state.resumeRequest;
+      const response = await fetch('/api/resume');
+      if (!response.ok) throw new Error('Failed to load resume');
+      const profile = await response.json();
+      if (request !== state.resumeRequest) return;
+      state.resume = profile;
+      renderResume(true);
+    }
+
+    async function changeResume(url, options, progress) {
+      if (state.resumeBusy) return false;
+      const panel = document.getElementById('resume-panel');
+      const feedback = document.getElementById('resume-feedback');
+      state.resumeBusy = true;
+      panel.querySelectorAll('button, input').forEach(control => { control.disabled = true; });
+      feedback.classList.remove('hidden', 'text-rose-300');
+      feedback.textContent = progress;
+      try {
+        const response = await fetch(url, options);
+        const data = await response.json();
+        if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Resume update failed.');
+        ++state.resumeRequest;
+        state.resume = data.cleared ? null : data;
+        renderResume(options.method !== 'PATCH');
+        feedback.textContent = data.cleared ? 'Resume cleared.' : `${data.jobs_scored} jobs scored.`;
+        // The edit is saved. Re-enable the controls while the jobs refresh.
+        fetchJobs().catch(err => showToast(err.message, true));
+        return true;
+      } catch (err) {
+        feedback.classList.add('text-rose-300');
+        feedback.textContent = err.message;
+        return false;
+      } finally {
+        state.resumeBusy = false;
+        panel.querySelectorAll('button, input').forEach(control => { control.disabled = false; });
+      }
+    }
+
+    function uploadResume(file) {
+      if (!file) return;
+      const body = new FormData();
+      body.append('file', file);
+      return changeResume('/api/resume/upload', { method: 'POST', body }, 'Reading resume and scoring jobs…');
+    }
+
+    function updateResumeSkills(skills) {
+      return changeResume('/api/resume/skills', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ skills })
+      }, 'Updating skills and scores…');
     }
 
     function statusBadgeClass(status) {
@@ -253,17 +413,11 @@
       });
     }
 
-    function renderSourceOptions(sources) {
-      const sel = document.getElementById('filter-source');
-      const current = state.source;
-      sel.innerHTML = '<option value="all">All Sources</option>';
-      sources.forEach(src => {
-        const opt = document.createElement('option');
-        opt.value = src;
-        opt.textContent = src;
-        sel.appendChild(opt);
-      });
-      sel.value = sources.includes(current) || current === 'all' ? current : 'all';
+    /** Refill a dropdown from server-provided options while retaining its selection. */
+    function renderFilterOptions(filter, values, defaultLabel) {
+      const sel = document.getElementById(`filter-${filter}`);
+      sel.replaceChildren(new Option(defaultLabel, 'all'), ...values.map(value => new Option(value, value)));
+      sel.value = values.includes(state[filter]) ? state[filter] : 'all';
     }
 
     function formatDate(iso) {
@@ -271,6 +425,16 @@
       const d = new Date(iso);
       if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
       return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+    }
+
+    /** Format a UTC posting date in whole calendar days. */
+    function formatPostedAgo(isoDate) {
+      const posted = new Date(`${isoDate}T00:00:00Z`);
+      if (Number.isNaN(posted.getTime()) || posted.toISOString().slice(0, 10) !== isoDate) return 'Date unknown';
+      const days = Math.max(0, Math.floor((Date.now() - posted.getTime()) / 86400000));
+      if (days === 0) return 'Posted today';
+      if (days === 1) return 'Posted 1 day ago';
+      return `Posted ${days >= 30 ? '30+' : days} days ago`;
     }
 
     function renderTierReasonBadge(job) {
@@ -285,6 +449,18 @@
         return `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-sky-500/15 text-sky-300 border border-sky-500/30">${esc(job.tier_reason)}</span>`;
       }
       return '';
+    }
+
+    function skillRow(label, skills, colors, max = 8) {
+      if (!skills.length) return '';
+      const pills = skills.slice(0, max).map(skill =>
+        `<span class="rounded-md border px-2 py-0.5 text-[11px] font-medium ${colors}">${esc(skillName(skill))}</span>`
+      ).join('');
+      const remaining = skills.length > max
+        ? `<span class="text-[11px] text-slate-400" title="${esc(skills.slice(max).map(skillName).join(', '))}">+${skills.length - max}</span>`
+        : '';
+      return `<div class="flex flex-wrap items-center gap-1.5">
+        <span class="text-[11px] font-medium text-slate-400">${label}</span>${pills}${remaining}</div>`;
     }
 
     function renderJobs(jobs) {
@@ -302,9 +478,12 @@
       }
 
       container.innerHTML = jobs.map(job => {
-        const skillsHtml = (job.matched_skills || []).map(skill =>
-          `<span class="px-2 py-0.5 rounded-md text-[11px] font-medium bg-indigo-500/10 text-indigo-300 border border-indigo-500/20">${esc(skill)}</span>`
-        ).join('');
+        const hasFit = job.resume_score != null;
+        const experience = job.max_yoe == null ? `${job.min_yoe}+` : `${job.min_yoe}–${job.max_yoe}`;
+        const skillsHtml = hasFit
+          ? skillRow('Matched Skills', job.matched_skills, 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25')
+            + skillRow('Missing Skills', job.missing_skills, 'bg-amber-500/10 text-amber-200 border-amber-500/25', 5)
+          : skillRow('Rule Skills', job.rule_matched_skills, 'bg-indigo-500/10 text-indigo-300 border-indigo-500/20');
 
         const btnClass = (target) => job.status === target
           ? 'bg-indigo-600 text-white border-indigo-500'
@@ -333,9 +512,13 @@
             <div class="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4">
               <div class="space-y-2 flex-1 min-w-0">
                 <div class="flex flex-wrap items-center gap-2">
+                  ${hasFit ? `<span class="px-2.5 py-0.5 rounded-full text-xs font-bold border ${scoreBadgeClass(job.resume_score)}">
+                    ${job.resume_score}% Resume Fit</span>` : ''}
                   <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold border ${scoreBadgeClass(job.match_score)}">
-                    ${job.match_score}% match
+                    ${job.match_score}% Rule Score
                   </span>
+                  ${job.company_tier === 'verified_top' ? `<span class="px-2 py-0.5 rounded-md text-[11px] font-medium bg-sky-500/10 text-sky-200 border border-sky-500/25">
+                    Verified MNC / Top Tech</span>` : ''}
                   <span class="px-2 py-0.5 rounded-full text-[11px] font-medium border ${statusBadgeClass(job.status)} uppercase tracking-wide">
                     ${esc(job.status)}
                   </span>
@@ -343,7 +526,8 @@
                     ${esc(job.source)}
                   </span>
                   ${renderTierReasonBadge(job)}
-                  <span class="text-xs text-slate-400">Seen ${formatDate(job.first_seen_at)}${job.posted_at ? ` &bull; Posted ${formatDate(job.posted_at)}` : ''}</span>
+                  ${job.min_yoe != null ? `<span class="rounded-md border border-slate-700 px-2 py-0.5 text-[11px] text-slate-200">${esc(experience)} yrs</span>` : ''}
+                  <span class="text-xs text-slate-400">${formatPostedAgo(job.posted_at)} &bull; Seen ${formatDate(job.first_seen_at)}</span>
                 </div>
 
                 <div>
@@ -357,7 +541,7 @@
 
                 ${job.description_snippet ? `<p class="text-xs text-slate-400 leading-relaxed line-clamp-2">${esc(job.description_snippet)}</p>` : ''}
 
-                ${skillsHtml ? `<div class="flex flex-wrap gap-1.5 pt-1">${skillsHtml}</div>` : ''}
+                ${skillsHtml ? `<div class="space-y-1.5 pt-1">${skillsHtml}</div>` : ''}
               </div>
 
               <div class="flex flex-wrap lg:flex-col items-stretch gap-2 shrink-0 lg:w-40">
@@ -372,21 +556,40 @@
       }).join('');
     }
 
-    async function loadJobs() {
+    async function fetchJobs() {
+      // Cancel the previous request so only the newest filters can update the list.
+      activeJobsController?.abort();
+      const controller = new AbortController();
+      activeJobsController = controller;
       const params = new URLSearchParams({
         tier: state.tier,
         status: state.status,
         source: state.source,
+        exp_bucket: state.experience,
+        location: state.location,
         min_score: String(state.minScore),
-        search: state.search
+        search: state.search,
+        top_companies_only: String(state.topCompaniesOnly),
+        sort: state.sort
       });
-      const res = await fetch(`/api/jobs?${params.toString()}`);
-      if (!res.ok) throw new Error('Failed to load jobs');
-      const data = await res.json();
-      renderTierTabs(data.tier_counts || {});
-      renderStatusTabs(data.counts || {});
-      renderSourceOptions(data.sources || []);
-      renderJobs(data.jobs || []);
+      try {
+        const res = await fetch(`/api/jobs?${params.toString()}`, { signal: activeJobsController.signal });
+        if (!res.ok) throw new Error('Failed to load jobs');
+        const data = await res.json();
+        // The response body may finish reading after a newer request has started.
+        if (controller.signal.aborted) return;
+        renderTierTabs(data.tier_counts || {});
+        renderStatusTabs(data.counts || {});
+        renderFilterOptions('source', data.sources || [], 'All Sources');
+        renderFilterOptions('location', data.locations || [], 'All Locations');
+        renderJobs(data.jobs || []);
+      } catch (err) {
+        if (err.name === 'AbortError' || controller.signal.aborted) return;
+        throw err;
+      } finally {
+        // An older request may finish after a newer request has started.
+        if (activeJobsController === controller) activeJobsController = null;
+      }
     }
 
     async function setJobStatus(jobHash, newStatus) {
@@ -398,7 +601,7 @@
         });
         if (!res.ok) throw new Error('Status update failed');
         showToast(`Marked as ${newStatus}`);
-        await loadJobs();
+        await fetchJobs();
       } catch (err) {
         showToast(err.message, true);
       }
@@ -411,19 +614,15 @@
         });
         if (!res.ok) throw new Error('Rescue failed');
         showToast('Rescued to Saved in Matched Jobs!');
-        await loadJobs();
+        await fetchJobs();
       } catch (err) {
         showToast(err.message, true);
       }
     }
 
-    async function loadMetrics() {
-      const res = await fetch('/api/metrics');
-      if (!res.ok) return;
-      const data = await res.json();
-      const scan = data.scan || {};
-      const run = data.latest_run;
-
+    /** Update the scan controls and cancel any timer when the scan stops. */
+    function renderScanStatus(scan) {
+      state.scanRunning = !!scan.is_running;
       const btn = document.getElementById('run-scan-btn');
       const spinner = document.getElementById('scan-spinner');
       const btnText = document.getElementById('scan-btn-text');
@@ -436,12 +635,6 @@
         dot.className = 'h-2.5 w-2.5 rounded-full bg-amber-400 animate-pulse';
         document.getElementById('latest-run-label').textContent =
           `Scan running (started ${formatDate(scan.started_at)})...`;
-        if (!state.pollTimer) {
-          state.pollTimer = setInterval(async () => {
-            await loadMetrics();
-            await loadJobs();
-          }, 2500);
-        }
       } else {
         btn.disabled = false;
         spinner.classList.add('hidden');
@@ -449,12 +642,20 @@
         dot.className = scan.last_error
           ? 'h-2.5 w-2.5 rounded-full bg-rose-400'
           : 'h-2.5 w-2.5 rounded-full bg-emerald-400';
-        if (state.pollTimer) {
-          clearInterval(state.pollTimer);
-          state.pollTimer = null;
-        }
+        clearTimeout(state.pollTimer);
+        state.pollTimer = null;
       }
+    }
 
+    /** Fetch the full dashboard totals on page load or after a scan finishes. */
+    async function loadMetrics() {
+      const version = state.scanVersion;
+      const res = await fetch('/api/metrics');
+      if (!res.ok) throw new Error('Failed to load scan metrics');
+      const { scan = {}, latest_run: run } = await res.json();
+      // An initial metrics response can arrive after a manual scan has started.
+      if (version !== state.scanVersion) return;
+      renderScanStatus(scan);
       if (run) {
         if (!scan.is_running) {
           document.getElementById('latest-run-label').textContent =
@@ -480,13 +681,44 @@
         document.getElementById('latest-run-label').textContent =
           'No pipeline runs recorded yet. Click "Run Scan Now" to start.';
       }
+      scheduleScanPoll();
+    }
+
+    /** Schedule only one follow-up request while a scan is known to be running. */
+    function scheduleScanPoll(delay = 4000) {
+      if (state.scanRunning && state.pollTimer === null) state.pollTimer = setTimeout(pollScan, delay);
+    }
+
+    /** Check scan progress in RAM and refresh the dashboard once on completion. */
+    async function pollScan() {
+      state.pollTimer = null;
+      if (!state.scanRunning) return;
+      const version = state.scanVersion;
+      try {
+        // Status checks bypass Neon while the scan is running.
+        const res = await fetch('/api/scan/status');
+        if (!res.ok) throw new Error('Failed to check scan status');
+        const scan = await res.json();
+        if (version !== state.scanVersion) return;
+        renderScanStatus(scan);
+        if (state.scanRunning) {
+          scheduleScanPoll();
+        } else {
+          await Promise.all([loadMetrics(), fetchJobs()]).catch(err => showToast(err.message, true));
+        }
+      } catch (err) {
+        if (version === state.scanVersion) scheduleScanPoll(8000);
+      }
     }
 
     async function triggerScan() {
       const res = await fetch('/api/scan', { method: 'POST' });
+      if (!res.ok) throw new Error('Failed to start scan');
       const data = await res.json();
+      state.scanVersion++;
+      renderScanStatus({ ...data.scan, is_running: data.started || data.scan?.is_running });
       showToast(data.message || 'Scan started');
-      await loadMetrics();
+      scheduleScanPoll();
     }
 
     async function openPreferences() {
@@ -521,6 +753,16 @@
       }
       closePreferences();
       showToast('Preferences & companies saved!');
+      await fetchJobs().catch(err => showToast(err.message, true));
+    }
+
+    // Wait for a pause in typing so a burst of keystrokes sends one request.
+    function debounce(callback, delay) {
+      let timer;
+      return (...args) => {
+        clearTimeout(timer);
+        timer = setTimeout(() => callback(...args), delay);
+      };
     }
 
     // Wire events
@@ -528,45 +770,104 @@
       btn.addEventListener('click', () => {
         state.tier = btn.dataset.tier;
         state.status = 'all';
-        loadJobs();
+        fetchJobs();
       });
     });
 
     document.querySelectorAll('.status-tab').forEach(btn => {
       btn.addEventListener('click', () => {
         state.status = btn.dataset.status;
-        loadJobs();
+        fetchJobs();
       });
     });
 
-    document.getElementById('filter-source').addEventListener('change', (e) => {
-      state.source = e.target.value;
-      loadJobs();
+    for (const filter of ['source', 'experience', 'location', 'sort']) {
+      document.getElementById(`filter-${filter}`).addEventListener('change', (e) => {
+        state[filter] = e.target.value;
+        fetchJobs().catch(err => showToast(err.message, true));
+      });
+    }
+
+    document.getElementById('filter-top-companies').addEventListener('change', (e) => {
+      state.topCompaniesOnly = e.target.checked;
+      fetchJobs().catch(err => showToast(err.message, true));
     });
 
-    document.getElementById('filter-min-score').addEventListener('input', (e) => {
+    const scoreSlider = document.getElementById('filter-min-score');
+    const scoreLabel = document.getElementById('min-score-val');
+
+    // Input fires throughout a drag so the label can follow the thumb.
+    scoreSlider.addEventListener('input', (e) => {
+      scoreLabel.textContent = `${e.target.value}%`;
+    });
+
+    // Change commits the score and refreshes the results once.
+    scoreSlider.addEventListener('change', (e) => {
       state.minScore = Number(e.target.value);
-      document.getElementById('min-score-val').textContent = `${state.minScore}%`;
-      loadJobs();
+      fetchJobs().catch(err => showToast(err.message, true));
     });
 
-    let searchDebounce = null;
-    document.getElementById('filter-search').addEventListener('input', (e) => {
-      clearTimeout(searchDebounce);
-      searchDebounce = setTimeout(() => {
-        state.search = e.target.value;
-        loadJobs();
-      }, 200);
+    const searchBox = document.getElementById('filter-search');
+    const updateSearch = debounce((value) => {
+      // Typing and deleting back to the current search needs no refresh.
+      if (value === state.search) return;
+      state.search = value;
+      fetchJobs().catch(err => showToast(err.message, true));
+    }, 350);
+
+    searchBox.addEventListener('input', (e) => {
+      updateSearch(e.target.value);
     });
 
-    document.getElementById('run-scan-btn').addEventListener('click', triggerScan);
+    const resumeFile = document.getElementById('resume-file');
+    for (const id of ['resume-upload', 'resume-replace']) {
+      document.getElementById(id).addEventListener('click', () => resumeFile.click());
+    }
+    resumeFile.addEventListener('change', () => {
+      uploadResume(resumeFile.files[0]);
+      resumeFile.value = '';
+    });
+
+    const resumePanel = document.getElementById('resume-panel');
+    resumePanel.addEventListener('dragover', event => {
+      if (!event.dataTransfer.types.includes('Files')) return;
+      event.preventDefault();
+      resumePanel.classList.add('border-indigo-400', 'bg-indigo-950/70');
+    });
+    resumePanel.addEventListener('dragleave', event => {
+      if (!resumePanel.contains(event.relatedTarget)) resumePanel.classList.remove('border-indigo-400', 'bg-indigo-950/70');
+    });
+    resumePanel.addEventListener('drop', event => {
+      event.preventDefault();
+      resumePanel.classList.remove('border-indigo-400', 'bg-indigo-950/70');
+      uploadResume(event.dataTransfer.files[0]);
+    });
+    document.getElementById('resume-clear').addEventListener('click', () => {
+      changeResume('/api/resume', { method: 'DELETE' }, 'Clearing resume…');
+    });
+    document.getElementById('resume-skills').addEventListener('click', event => {
+      const button = event.target.closest('[data-remove-skill]');
+      if (!button || !state.resume) return;
+      updateResumeSkills(state.resume.extracted_skills.filter((_, index) => index !== Number(button.dataset.removeSkill)));
+    });
+    document.getElementById('resume-skill-form').addEventListener('submit', async event => {
+      event.preventDefault();
+      const input = document.getElementById('resume-skill-input');
+      const skill = input.value.trim();
+      if (!skill || !state.resume) return;
+      if (await updateResumeSkills([...state.resume.extracted_skills, skill])) input.value = '';
+      input.focus();
+    });
+
+    document.getElementById('run-scan-btn').addEventListener('click', () => triggerScan().catch(err => showToast(err.message, true)));
     document.getElementById('open-prefs-btn').addEventListener('click', openPreferences);
     document.getElementById('tier-prefs-tab').addEventListener('click', openPreferences);
     document.getElementById('close-prefs-btn').addEventListener('click', closePreferences);
     document.getElementById('cancel-prefs-btn').addEventListener('click', closePreferences);
     document.getElementById('save-prefs-btn').addEventListener('click', savePreferences);
 
-    Promise.all([loadJobs(), loadMetrics()]).catch(err => showToast(err.message, true));
+    loadResume().catch(err => showToast(err.message, true)).then(fetchJobs).catch(err => showToast(err.message, true));
+    loadMetrics().catch(err => showToast(err.message, true));
   </script>
 </body>
 </html>

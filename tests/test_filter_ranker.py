@@ -1,16 +1,18 @@
-"""Unit tests for 3-tier classification, cross-source deduplication, and SmartRecruiters."""
+"""Unit tests for job normalization, filters, deduplication, and collectors."""
 
+from datetime import datetime, timezone
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from collectors.base import Job
+from collectors.base import DateNormalizer, Job, LocationNormalizer
 from collectors.smartrecruiters import SmartRecruitersCollector
 from collectors.workday import WorkdayCollector
 from core.database import Database
 from core.filter_ranker import (
     classify_job,
     exceeds_max_experience,
+    extract_experience_range,
     filter_and_rank,
     is_location_eligible,
     load_preferences,
@@ -20,6 +22,49 @@ from core.filter_ranker import (
 class FilterRankerTests(unittest.TestCase):
     def setUp(self) -> None:
         self.prefs = load_preferences("config/preferences.yaml")
+
+    def test_posted_date_formats(self) -> None:
+        """Check absolute and relative source dates against a fixed collection date."""
+        epoch = int(datetime(2026, 12, 1, tzinfo=timezone.utc).timestamp())
+        for raw, expected in [
+            ("2026-12-01", "2026-12-01"), ("2026-12-02T00:30:00+05:30", "2026-12-01"),
+            ("2026-12-01T10:30:00Z", "2026-12-01"), (epoch, "2026-12-01"), (epoch * 1000, "2026-12-01"),
+            ("Posted Today", "2026-12-14"), ("Posted Yesterday", "2026-12-13"),
+            ("Posted 2 Days Ago", "2026-12-12"), ("Posted 30+ Days Ago", "2026-11-14"),
+            (None, ""), ("unknown", ""),
+        ]:
+            with self.subTest(raw=raw):
+                self.assertEqual(DateNormalizer.to_iso_date(raw, as_of="2026-12-14"), expected)
+
+    def test_city_aliases(self) -> None:
+        """Check hub names, state codes, remote work, and fallbacks."""
+        for raw, city in [
+            ("Bengalūru", "Bengaluru"), ("KA, India", "Bengaluru"), ("Telangana", "Hyderabad"),
+            ("Pune, MH, India", "Pune"), ("Navi Mumbai", "Mumbai"), ("Gurugram", "Delhi NCR"),
+            ("DL, India", "Delhi NCR"), ("TN, India", "Chennai"), ("Work-from-home", "Remote (India)"),
+            ("Surat, India", "Other India"), ("", "Other"),
+        ]:
+            with self.subTest(raw=raw):
+                self.assertEqual(LocationNormalizer.extract_city(raw), city)
+
+    def test_experience_and_location_sql_filters(self) -> None:
+        """Check inclusive experience buckets and exact location filtering together."""
+        specs = [("0-2 years", "Bangalore"), ("1+ years", "Pune"), ("2–4 years", "Bengaluru"),
+                 ("Fresher", "Bengaluru"), ("4-year degree required", "Bengaluru")]
+        jobs = [classify_job(Job("Software Engineer", f"Co{i}", location, "lever", f"https://example.com/{i}",
+                                 full_description=description), self.prefs)
+                for i, (description, location) in enumerate(specs)]
+        self.assertEqual([(job.min_yoe, job.max_yoe) for job in jobs], [(0, 2), (1, None), (2, 4), (0, 1), (None, None)])
+        self.assertEqual(extract_experience_range("Graduate Engineer", ""), (0, 1))
+        with tempfile.TemporaryDirectory() as directory:
+            db = Database(f"{directory}/jobs.db")
+            db.upsert_jobs(jobs)
+            for bucket, expected in [("all", {"Co0", "Co2", "Co3", "Co4"}), ("0-1", {"Co0", "Co3"}),
+                                     ("1-2", {"Co0", "Co2", "Co3"}), ("2-4", {"Co2"}), ("unspecified", {"Co4"})]:
+                with self.subTest(bucket=bucket):
+                    found = db.query_jobs(exp_bucket=bucket, location="Bengaluru")
+                    self.assertEqual({job["company"] for job in found}, expected)
+            self.assertEqual(db.get_available_locations(), ["Bengaluru", "Pune"])
 
     def test_experience_parser_rejects_over_two_years(self) -> None:
         self.assertTrue(exceeds_max_experience("Requires 4+ years of Python", max_years=2))

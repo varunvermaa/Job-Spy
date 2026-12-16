@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import logging
 from typing import Any
 
@@ -19,17 +18,6 @@ from collectors.base import (
 )
 
 logger = logging.getLogger(__name__)
-
-
-def _ms_to_iso(ms_val: Any) -> str | None:
-    """Convert epoch milliseconds from Lever into ISO-8601 UTC string."""
-    if not isinstance(ms_val, (int, float)) or ms_val <= 0:
-        return None
-    return (
-        datetime.fromtimestamp(ms_val / 1000.0, tz=timezone.utc)
-        .replace(microsecond=0)
-        .isoformat()
-    )
 
 
 class LeverCollector(BaseCollector):
@@ -99,7 +87,7 @@ class LeverCollector(BaseCollector):
                         apply_url=apply_url,
                         description_snippet=make_snippet(full_text),
                         full_description=full_text,
-                        posted_at=_ms_to_iso(item.get("createdAt")),
+                        posted_at=item.get("createdAt"),
                     )
                 )
 

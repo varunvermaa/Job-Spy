@@ -86,6 +86,7 @@ locations:
   - "bengaluru"
   - "pune"
   - "hyderabad"
+  - "chennai"
   - "mumbai"
   - "gurgaon"
   - "gurugram"
@@ -132,6 +133,113 @@ jobspy_settings:
     - "Entry Level DevOps Engineer"
     - "Graduate Engineer Trainee IT"
     - "Junior Full Stack Developer"
+
+# Employers recognized on aggregate boards. Direct ATS listings qualify automatically.
+preferred_companies:
+  - Stripe
+  - Databricks
+  - Rubrik
+  - Cohere Health
+  - Razorpay
+  - Razorpay Software
+  - Groww
+  - InMobi
+  - Zeta
+  - Meesho
+  - Paytm
+  - CRED
+  - Supabase
+  - Render
+  - Atlan
+  - Sarvam AI
+  - Bosch
+  - Robert Bosch
+  - Freshworks
+  - Swiggy
+  - Airbus
+  - Accenture
+  - PwC
+  - Boeing
+  - Flex
+  - Target
+  - Barclays
+  - Mastercard
+  - Fidelity International
+  - Fidelity Investments
+  - Salesforce
+  - Lonza
+  - Amgen
+  - T-Mobile
+  - NVIDIA
+  - Adobe
+  - Google
+  - Microsoft
+  - Amazon
+  - Amazon Web Services
+  - Oracle
+  - SAP
+  - Cisco
+  - Cisco Systems
+  - Goldman Sachs
+  - JPMorgan
+  - JPMorgan Chase
+  - J.P. Morgan
+  - J.P. Morgan Chase
+  - Morgan Stanley
+  - Walmart
+  - Walmart Global Tech
+  - Intuit
+  - Atlassian
+  - Uber
+  - Flipkart
+  - PhonePe
+  - Zomato
+  - PayPal
+  - Qualcomm
+  - Intel
+  - AMD
+  - IBM
+  - Deloitte
+  - EY
+  - KPMG
+  - TCS
+  - Tata Consultancy Services
+  - Infosys
+  - Wipro
+  - HCL
+  - HCLTech
+  - Cognizant
+  - Capgemini
+  - Visa
+  - ServiceNow
+  - Fidelity
+  - American Express
+  - Wells Fargo
+  - Citi
+  - Citigroup
+  - Deutsche Bank
+  - Siemens
+  - Honeywell
+
+# Phrases matched on word boundaries in aggregator employer names.
+blocked_companies:
+  - staffing
+  - recruiting
+  - recruitment
+  - talent solutions
+  - manpower
+  - placement
+  - placements
+  - consultancy
+  - confidential
+  - anonymous
+  - randstad
+  - adecco
+  - teamlease
+  - quess
+  - kelly services
+  - hiring for
+  - walk-in
 
 # Optional alert thresholds for Discord / Telegram notifications
 notifications:
